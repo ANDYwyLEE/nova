@@ -177,6 +177,8 @@ def _colours(env, **more):
     for fmt in ("yuv420p", "nv12"):
         r, g, b = map(int, lines[fmt].split())
         assert abs(r - 200) <= 3 and abs(g - 60) <= 3 and abs(b - 30) <= 3, out.stdout
+    # a picture that went to its textures through a pixel buffer is the one that went there from memory
+    assert lines["buffer"] == ("skipped" if "legacy=True" in lines["GL"] else "same"), out.stdout
     return lines["GL"]
 
 
@@ -194,6 +196,10 @@ def test_a_mac_draws_the_colours_and_its_driver_has_nothing_to_say():
     for fmt in ("yuv420p", "nv12"):
         r, g, b = map(int, lines[fmt].split())
         assert abs(r - 200) <= 3 and abs(g - 60) <= 3 and abs(b - 30) <= 3, out.stdout
+    assert lines["buffer"] == "same", out.stdout
+    import platform
+    # Apple's own GPU is given its pictures through a pixel buffer, an Intel Mac's GPU from memory as before
+    assert f"unpack={platform.machine() == 'arm64'}" in lines["GL"], out.stdout
     assert "UNSUPPORTED" not in out.stdout + out.stderr and "unloadable" not in out.stdout + out.stderr, out.stderr
 
 

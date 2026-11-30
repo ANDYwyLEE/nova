@@ -1,8 +1,10 @@
 """Run by test_opengl_version.py in an environment whose OpenGL is held at a version: a NovaGL window is
 given pictures of one colour, as yuv420p and as nv12, and says what colour its framebuffer holds.
 
-    python tests/gl_pixels.py  ->  lines "FORMAT R G B" and
-                                   "GL VERSION legacy=BOOL vaos=BOOL mipmaps=BOOL alpha=BITS swap=INTERVAL"
+    python tests/gl_pixels.py  ->  lines "FORMAT R G B",
+                                   "buffer same" (a picture with a pattern, uploaded through a pixel buffer, is
+                                   drawn as the one uploaded from memory; "buffer skipped" on OpenGL 2.x) and
+                                   "GL VERSION legacy=BOOL vaos=BOOL mipmaps=BOOL alpha=BITS swap=INTERVAL unpack=BOOL"
 
 GL_PIXELS_NO_VAO=1: as on a driver whose OpenGL 2.x has no vertex array objects.
 """
@@ -46,9 +48,11 @@ class Probe(novagl.NovaGL):
     read inside paintGL: after the buffers are swapped the back buffer holds nothing in particular)."""
     seen = None
 
+    img = None
+
     def paintGL(self):
         super().paintGL()
-        img = self.grabFramebuffer()
+        img = self.img = self.grabFramebuffer()
         c = img.pixelColor(img.width() // 2, img.height() // 2)
         self.seen = (c.red(), c.green(), c.blue())
 
@@ -73,7 +77,51 @@ for fmt in ("yuv420p", "nv12"):
     if w.seen is None or w._gl_failures:
         sys.exit(f"{fmt}: nothing was drawn (exposed {w.isExposed()}, failures {w._gl_failures})")
     print(fmt, *w.seen, flush=True)
+
+
+def drawn(df):
+    """The framebuffer after the window was given `df`."""
+    w.frame_q.append(df)
+    w.update_img()
+    w.seen = None
+    deadline = time.monotonic() + 5
+    while w.seen is None and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    if w.seen is None or w._gl_failures:
+        sys.exit(f"pattern: nothing was drawn (failures {w._gl_failures})")
+    return w.img.convertToFormat(w.img.Format.Format_RGBA8888)
+
+
+def pattern(kind, seed):
+    """A picture no row of which is like another, 300 wide: its lines are longer in memory than the picture."""
+    rng = np.random.default_rng(seed)
+    img = rng.integers(0, 255, (180, 300, 3), dtype=np.uint8)
+    img[:, :, 0] = np.linspace(0, 255, 300, dtype=np.uint8)[None, :]
+    img[:, :, 1] = np.linspace(0, 255, 180, dtype=np.uint8)[:, None]
+    if kind == "rgba":
+        return DisplayFrame.from_rgba_array(np.dstack([img, np.full((180, 300), 255, np.uint8)]))
+    frame = av.VideoFrame.from_ndarray(img, format="rgb24").reformat(format=kind, dst_colorspace="ITU601", dst_color_range="MPEG")
+    return DisplayFrame.from_av_frame(frame)
+
+
+if w.legacy:
+    print("buffer skipped", flush=True)
+else:
+    was, differ = w.unpack, []
+    for kind in ("yuv420p", "nv12", "rgba"):
+        shots = {}
+        for through_buffer in (False, True):
+            w.unpack = through_buffer
+            drawn(pattern(kind, 1))                          # gives the textures their size
+            shots[through_buffer] = drawn(pattern(kind, 2))  # ... and this one fills them
+        a, b = shots[False], shots[True]
+        plain = len({a.pixel(x, y) for x in range(0, a.width(), 16) for y in range(0, a.height(), 16)}) < 8
+        if a != b or plain:
+            differ.append(kind + (" (nothing but one colour)" if plain else ""))
+    w.unpack = was
+    print("buffer", "same" if not differ else "differs: " + ", ".join(differ), flush=True)
 print("GL", ".".join(map(str, w.format().version())), f"legacy={w.legacy} vaos={w.vaos} mipmaps={w.mipmaps} "
-      f"alpha={w.requestedFormat().alphaBufferSize()} swap={w.requestedFormat().swapInterval()}", flush=True)
+      f"alpha={w.requestedFormat().alphaBufferSize()} swap={w.requestedFormat().swapInterval()} unpack={w.unpack}", flush=True)
 w.is_running = False
 os._exit(0)

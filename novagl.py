@@ -2,7 +2,7 @@
 RGB in a shader, the overlay as an RGBA texture, fit and zoom as a model matrix."""
 import traceback, logging, sys, ctypes, time, re
 import numpy as np
-from util import SWAP_INTERVAL, opengl_shortfall, opaque_windows
+from util import MAC, SWAP_INTERVAL, opengl_shortfall, opaque_windows
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QImage, QSurfaceFormat, QOpenGLContext, QOffscreenSurface, QPainter, QColor
 
@@ -21,6 +21,16 @@ GL_REBUILD_AFTER = 30      # consecutive failed frames (about a second) before t
 GL_GIVE_UP_AFTER = 60      # consecutive failed frames before OpenGL rendering is given up for this window
 GL_LOG_INTERVAL = 60.0     # seconds between render error reports
 RENDER_FAILED = "Rendering failed (OpenGL)\nsee the log"
+# A camera's picture goes to its textures through a pixel buffer where the GPU is Apple's own (Apple Silicon).
+# Handed the picture itself, that driver puts it into the GPU's order on the CPU, inside glTexSubImage2D
+# (agxsTwiddleAddressCommon in AGXMetal): 4.1 ms for a 1920x1080 plane and 1.5 ms for its chroma plane on a
+# MacBook Pro M6, which runs this on an efficiency core at 1 GHz; that was three quarters of what a camera's
+# window cost there.  From a buffer the GPU does it: 0.5 ms for both planes, the filling of the buffers
+# included, and the window's process took 11 % of a core in place of 19.5 % for a 1080p camera at 17 fps (13 %
+# in place of 23 % at 23 fps; the GPU 33 mW in place of 28).  An Intel iMac's Radeon takes the picture itself
+# as fast as the buffer (0.9 ms for both planes either way), so it is left as it was, as every other driver is.
+# None: Nova decides so; True and False are for measuring.
+UNPACK_BUFFER = None
 
 
 class PictureTooLarge(RuntimeError):
@@ -204,6 +214,8 @@ class NovaGL(Nova):
         self.plane_tex = []
         self.osd_texture_ids = {}
         self.texture_cache = {}
+        self.unpack = False              # pictures are uploaded through a pixel buffer (UNPACK_BUFFER)
+        self.unpack_bufs = {}            # texture id -> the buffer its pictures go through
         self.loc = {}
         self.max_anisotropy = 0.0
         # what the context turned out to be (_init_gl): OpenGL 2.x, with vertex array objects, with
@@ -347,6 +359,9 @@ class NovaGL(Nova):
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
             self.osd_texture_ids = {k: int(glGenTextures(1)) for k in ['bg', 'txt', 'hlp', 'bt']}
+            vendor = (glGetString(GL_VENDOR) or b"").decode(errors="replace")
+            self.unpack = ((MAC and vendor.startswith("Apple")) if UNPACK_BUFFER is None
+                           else bool(UNPACK_BUFFER)) and not self.legacy
 
             self.max_anisotropy = 0.0
             try:
@@ -540,9 +555,26 @@ class NovaGL(Nova):
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
             self.texture_cache[tid] = (w, h)
         else:
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, ptr)
+            self._sub_image(tid, w, h, GL_RGBA, ptr)
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
         self._video_filters(downscaled)
+
+    def _sub_image(self, tid, w, h, fmt, data):
+        """A new picture into the whole of texture `tid`, which is bound: from `data` itself, or through a
+        pixel buffer that is filled anew for every picture (self.unpack, UNPACK_BUFFER).  The row length set
+        for the upload counts for the buffer as it does for the picture."""
+        if not self.unpack:
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, data)
+            return
+        buf = self.unpack_bufs.get(tid)
+        if buf is None:
+            buf = self.unpack_bufs[tid] = int(glGenBuffers(1))
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buf)
+        try:
+            glBufferData(GL_PIXEL_UNPACK_BUFFER, memoryview(data).nbytes, data, GL_STREAM_DRAW)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, ctypes.c_void_p(0))
+        finally:
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)     # the overlay's textures are filled from memory
 
     def _video_filters(self, downscaled):
         if self.max_anisotropy > 0:
@@ -588,7 +620,7 @@ class NovaGL(Nova):
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
                 self.texture_cache[tid] = key
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pw, ph, fmt, GL_UNSIGNED_BYTE, data)
+            self._sub_image(tid, pw, ph, fmt, data)
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
             self._video_filters(downscaled)
 
@@ -651,7 +683,7 @@ class NovaGL(Nova):
     def _delete_gl_objects(self):
         """Delete what _init_gl created, in the current context. Errors (a lost context) are ignored."""
         objs = [(glDeleteVertexArrays, v) for v in (self.VAO, self.VAO_static)]
-        objs += [(glDeleteBuffers, b) for b in (self.VBO, self.EBO, self.VBO_static)]
+        objs += [(glDeleteBuffers, b) for b in (self.VBO, self.EBO, self.VBO_static, *self.unpack_bufs.values())]
         objs += [(glDeleteTextures, t) for t in [self.video_texture] + list(self.plane_tex) + list(self.osd_texture_ids.values())]
         for fn, obj in objs:
             if obj:
@@ -664,6 +696,7 @@ class NovaGL(Nova):
         self.video_texture = None
         self.plane_tex = []
         self.osd_texture_ids = {}
+        self.unpack_bufs = {}
 
     def cleanup(self):
         if not self.is_running: return

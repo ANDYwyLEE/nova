@@ -132,7 +132,8 @@ def get_os_type():
 # One thread is also what gives the right picture everywhere.  The scaler cuts a picture into a strip for
 # every thread, and FFmpeg 9.0.2's arm64 converter for nv12 (what VideoToolbox delivers) gives every second
 # row of a strip that begins on an odd row the colours of the wrong line: with a thread per core an Apple
-# M6 (13 strips) shows that at 1440 rows (strips of 111) and not at 1080 (strips of 84).
+# M6 (13 strips) shows that at 1440 rows (strips of 111) and not at 1080 (strips of 84).  FFmpeg 9.0.3 and 9.1
+# have it right (its ticket 24266: the strips are cut at the chroma rows); PyAV 19.0.2's wheel has 9.0.2.
 CONV_THREADS = 1
 
 
