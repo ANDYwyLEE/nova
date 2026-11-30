@@ -180,6 +180,23 @@ def _colours(env, **more):
     return lines["GL"]
 
 
+@pytest.mark.skipif(not os.environ.get("NOVA_TEST_MAC"), reason="set NOVA_TEST_MAC=1 on a Mac whose user is logged in to test its OpenGL")
+def test_a_mac_draws_the_colours_and_its_driver_has_nothing_to_say():
+    """Apple Silicon's driver wrote a line into every camera's log, whatever -l said: "UNSUPPORTED (log once):
+    POSSIBLE ISSUE: unit 1 GLD_TEXTURE_INDEX_2D is unloadable and bound to sampler type (Float) - using zero
+    texture because texture unloadable".  The marks are drawn with one texture before the first picture has
+    come, and the two other units of the shader had none yet (MacBook Pro M6, macOS 27)."""
+    env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}       # the Mac's screen, not the tests' offscreen one
+    out = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "gl_pixels.py")], cwd=ROOT, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    lines = dict(line.split(" ", 1) for line in out.stdout.strip().splitlines())
+    for fmt in ("yuv420p", "nv12"):
+        r, g, b = map(int, lines[fmt].split())
+        assert abs(r - 200) <= 3 and abs(g - 60) <= 3 and abs(b - 30) <= 3, out.stdout
+    assert "UNSUPPORTED" not in out.stdout + out.stderr and "unloadable" not in out.stdout + out.stderr, out.stderr
+
+
 def test_the_colours_are_right_in_glsl_1_40_and_1_30(mesa_3_1, mesa_3_0):
     assert "legacy=False" in _colours(mesa_3_1) and "legacy=False" in _colours(mesa_3_0)
     said = _colours(mesa_3_1)

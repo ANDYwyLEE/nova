@@ -334,6 +334,18 @@ class NovaGL(Nova):
 
             self.video_texture = int(glGenTextures(1))
             self.plane_tex = [int(t) for t in glGenTextures(3)]
+            # Every sampler of the program has a texture from the first draw on: a 1x1 one in each plane's unit.
+            # The marks and the text are drawn with tex0 alone before a camera's first picture has come, and an
+            # nv12 picture never fills the third plane.  For a unit without a complete texture Apple Silicon's
+            # driver writes a line into the log, whatever -l says ("UNSUPPORTED (log once): POSSIBLE ISSUE: unit
+            # 1 GLD_TEXTURE_INDEX_2D is unloadable and bound to sampler type (Float) - using zero texture because
+            # texture unloadable": MacBook Pro M6, macOS 27; an Intel iMac's driver says nothing).
+            for unit in (2, 1, 0):
+                glActiveTexture(GL_TEXTURE0 + unit)
+                glBindTexture(GL_TEXTURE_2D, self.plane_tex[unit])
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, np.zeros(4, np.uint8))
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
             self.osd_texture_ids = {k: int(glGenTextures(1)) for k in ['bg', 'txt', 'hlp', 'bt']}
 
             self.max_anisotropy = 0.0

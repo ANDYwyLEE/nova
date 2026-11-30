@@ -635,7 +635,7 @@ def test_cuvid_on_a_real_gpu(qapp, clip, caplog):
     assert _said(caplog, "GPU 99 (--gpu / NOVA_GPU_DEVICES) does not open on this machine; using GPU 0")
 
 
-@pytest.mark.skipif(not os.environ.get("NOVA_TEST_VIDEOTOOLBOX"), reason="set NOVA_TEST_VIDEOTOOLBOX=1 to test VideoToolbox on this Mac")
+@pytest.mark.skipif(not os.environ.get("NOVA_TEST_MAC"), reason="set NOVA_TEST_MAC=1 on a Mac to test its VideoToolbox")
 def test_videotoolbox_on_a_real_mac_joined_between_two_key_pictures(qapp, tmp_path, caplog):
     """45 pictures come before the stream's first key picture.  An Apple M6 refused each of them and the
     camera went to the software decoder; an Intel iMac took them in silence.  Both now begin at the key picture."""
