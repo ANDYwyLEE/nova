@@ -88,6 +88,8 @@ nova record cam1 cam2 -e copy                      # recorders without a window:
   | Raspberry Pi 4 | six cameras (four at 10 fps, one at 20, the HEVC one) | 28 % together, a fourteenth of the board | the board's encoder has room for two |
   | Raspberry Pi 3 B+ | 10 fps H.264, with sound | 6.1 % | 47 % with the board's encoder |
   | Raspberry Pi 3 B+ | four cameras at 10 fps | 26 % together | |
+  | MacBook Pro, Apple M6 | 10 fps H.264, with sound | 1.1 % | 2.4 % with `h264_videotoolbox`, 41 % with `libx264` |
+  | MacBook Pro, Apple M6 | 25 fps HEVC, no sound | 2.3 % | 6 % with `hevc_videotoolbox`, 144 % with `libx264` |
 
   In a window the camera is decoded for the window as ever, and the recording adds little to it: on the Pi 4 a camera at 10 fps took 22 % of a core shown with `--opengl` and recorded with `-e copy`, 20.5 % shown alone and 36 % recorded through the board's encoder; on the Pi 3 B+ 41 %, 39 % and 57 %, in a window as at full screen.
 - **The sound is encoded as ever**, to AAC (an MP4 does not carry a camera's G.711), and on a small board that is most of what such a recorder costs. Nova gives FFmpeg's AAC encoder its fast coder for that (since November 2026): FFmpeg's own default, `twoloop`, took 6 % of a Pi 4's core and 11 % of a Pi 3's for one 8 kHz camera, the fast one a third of it, and of the kinds of sound tried (two cameras at four loudnesses, noise, alarm tones, a hum, 8 to 48 kHz) none cost it more. It was as close to the cameras' sound (38.6 and 42.1 dB above the difference, `twoloop` 38.7 and 43.0) and writes more bits for it, 43 kbit/s where `twoloop` writes 28. `--ffmpeg "-aac_coder twoloop"` brings FFmpeg's default back; `--ffmpeg "-an"` records no sound.
