@@ -129,6 +129,10 @@ def get_os_type():
 # thread (its memory is what limits it; at 4K 8.6 ms / 28.7 ms against 8.4 / 8.4); a 32-thread x86 0.1 to
 # 0.5 ms and 0.9 to 5.0 ms of CPU against 1.3 to 2.1 ms on one.  A wall is many cameras side by side: what
 # counts is the CPU they take together, and a millisecond more for a picture is not seen.
+# One thread is also what gives the right picture everywhere.  The scaler cuts a picture into a strip for
+# every thread, and FFmpeg 9.0.2's arm64 converter for nv12 (what VideoToolbox delivers) gives every second
+# row of a strip that begins on an odd row the colours of the wrong line: with a thread per core an Apple
+# M6 (13 strips) shows that at 1440 rows (strips of 111) and not at 1080 (strips of 84).
 CONV_THREADS = 1
 
 
