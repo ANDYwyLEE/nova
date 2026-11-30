@@ -30,16 +30,17 @@ def _worker(url="file.mp4", accel=None, gpu=None, headless=True):
 
 
 def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv420p", size=(320, 180), fmt=None,
-                corrupt_video=(), corrupt_audio=()):
+                corrupt_video=(), corrupt_audio=(), gop=25, skip_video=0):
     """H.264 (or another codec) + optional AAC, written with PyAV.  corrupt_*: 1-based packet numbers
     whose payload is replaced by garbage after encoding (a damaged packet as a camera might send).
+    skip_video: the first video packets are left out (a stream joined between two key pictures).
     Use .nut: the mkv and mp4 muxers drop an H.264 packet they cannot parse."""
     w, h = size
     with av.open(str(path), "w", format=fmt) as out:
         v = out.add_stream(codec, rate=25)
         v.width, v.height, v.pix_fmt = w, h, pix_fmt
         if codec == "libx264":
-            v.codec_context.options = {"preset": "ultrafast", "g": "25"}
+            v.codec_context.options = {"preset": "ultrafast", "g": str(gop)}
         a = None
         if audio_s:
             a = out.add_stream("aac", rate=48000)
@@ -51,6 +52,8 @@ def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv4
             nonlocal nv, na
             if p.stream.type == "video":
                 nv += 1
+                if nv <= skip_video:
+                    return
                 bad = nv in corrupt_video
             else:
                 na += 1
@@ -307,6 +310,49 @@ def test_hw_decode_errors_switch_to_software(qapp):
     assert not dec.is_hw
     assert dec.decode(_pkt(101)) == [] and sw.fed == []
     assert [f.pts for f in dec.decode(_pkt(102, key=True))] == [102]
+
+
+def test_videotoolbox_is_given_the_stream_from_its_first_key_picture_on(qapp):
+    """A connection begins between two key pictures.  Apple Silicon's H.264 decoder refuses every packet
+    that comes before the first one (MacBook Pro M6: 45 refusals for a stream joined 45 pictures early),
+    and after MAX_DECODE_ERRORS of them the camera was taken to the CPU with a decoder that works."""
+    had_key = []
+
+    def m6(pkt):
+        had_key.extend([pkt.pts] if pkt.is_keyframe else [])
+        if not had_key:
+            raise av.error.InvalidDataError(22, "hardware accelerator failed to decode picture")
+        return [_frame(pkt.pts)]
+
+    w = _worker(accel="videotoolbox")
+    hw = FakeCtx("h264", out=m6)
+    dec, _ = _decode(w, FakeCtx(), [(hw, "h264 + videotoolbox hwaccel", None)])
+    dec.open()
+    assert videoworker.MAX_DECODE_ERRORS < 45
+    for i in range(45):
+        assert dec.decode(_pkt(i)) == []
+    assert hw.fed == [] and dec.is_hw                     # not shown to the decoder: nothing to refuse
+    assert [f.pts for f in dec.decode(_pkt(45, key=True))] == [45]
+    assert [f.pts for f in dec.decode(_pkt(46))] == [46]
+    assert dec.is_hw and w._hw_fail is None and hw.fed == [45, 46]
+
+    w = _worker(accel="cuda")                             # every other decoder: the stream as it comes
+    hw = FakeCtx("h264_cuvid")
+    dec, _ = _decode(w, FakeCtx(), [(hw, "h264_cuvid", None)])
+    dec.open()
+    assert [f.pts for f in dec.decode(_pkt(0))] == [0] and hw.fed == [0]
+
+
+def test_a_stream_that_marks_no_key_picture_reaches_videotoolbox_after_the_wait(qapp):
+    w = _worker(accel="videotoolbox")
+    hw = FakeCtx("h264")
+    dec, _ = _decode(w, FakeCtx(), [(hw, "h264 + videotoolbox hwaccel", None)])
+    dec.open()
+    assert time.time() + videoworker.GOP_UNKNOWN_S - 2 < dec.wait_until <= time.time() + videoworker.GOP_UNKNOWN_S
+    assert dec.decode(_pkt(0)) == [] and hw.fed == []
+    dec.wait_until = time.time() - 0.1                    # GOP_UNKNOWN_S later
+    assert [f.pts for f in dec.decode(_pkt(1))] == [1]
+    assert [f.pts for f in dec.decode(_pkt(2))] == [2] and hw.fed == [1, 2] and dec.is_hw
 
 
 def test_software_decode_errors_end_the_connection(qapp):
@@ -587,6 +633,23 @@ def test_cuvid_on_a_real_gpu(qapp, clip, caplog):
         bad._stream_loop(c, "clip")
     assert bad._hw_fail is None and bad.gpu_idx == 0 and bad._session_frames >= 70
     assert _said(caplog, "GPU 99 (--gpu / NOVA_GPU_DEVICES) does not open on this machine; using GPU 0")
+
+
+@pytest.mark.skipif(not os.environ.get("NOVA_TEST_VIDEOTOOLBOX"), reason="set NOVA_TEST_VIDEOTOOLBOX=1 to test VideoToolbox on this Mac")
+def test_videotoolbox_on_a_real_mac_joined_between_two_key_pictures(qapp, tmp_path, caplog):
+    """45 pictures come before the stream's first key picture.  An Apple M6 refused each of them and the
+    camera went to the software decoder; an Intel iMac took them in silence.  Both now begin at the key picture."""
+    joined = _write_clip(tmp_path / "joined.nut", frames=150, gop=50, skip_video=5)
+    with av.open(str(joined)) as c:
+        keys = [p.is_keyframe for p in c.demux(video=0) if p.size]
+    assert keys.index(True) == 45 and len(keys) == 145
+    caplog.set_level(logging.DEBUG)
+    w = _worker(str(joined), accel="videotoolbox")
+    with av.open(str(joined)) as c:
+        w._stream_loop(c, "clip")
+    assert w._hw_fail is None and w._session_frames >= 95
+    assert _said(caplog, "First frame (h264 + videotoolbox hwaccel, HW) pix_fmt=nv12")
+    assert not _said(caplog, "rejected a video packet") and not _said(caplog, "failed to decode")
 
 
 # ---------------------------------------------------------------- watchdog

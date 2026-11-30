@@ -68,6 +68,15 @@ INBAND_HEADER_DECODERS = ("_qsv", "_v4l2m2m")
 # once: by the OpenGL window's upload when nothing else wants it, else by one copy that the scaler, the
 # recorder and the streamer then read (and the device has its buffer back before their queues fill).
 DEVICE_MEMORY_DECODERS = ("_v4l2m2m",)
+# Decoders that are given a connection's stream from its first key picture on.  A connection begins where
+# the camera is, most often between two key pictures, and no decoder makes a picture of what comes before
+# the first one: most take those packets without a word.  Apple Silicon's H.264 decoder refuses every one of
+# them (VideoToolbox's -12909, bad data; FFmpeg: "hardware accelerator failed to decode picture", and it
+# sets its session up anew for the next packet).  A stream joined 45 pictures before its key picture was
+# refused 45 times on a MacBook Pro M6 (November 2026), more than MAX_DECODE_ERRORS: the decoder that works
+# was given up for the CPU's, and the user's cameras, 19 pictures before theirs, left 38 lines of errors in
+# the log at every connection.  An Intel Mac's decoder takes such packets in silence, HEVC's on both.
+KEY_START_DECODERS = ("videotoolbox hwaccel",)
 # Decoders whose calls may never come back.  FFmpeg's V4L2 decoders wait for the device without a limit,
 # and a board's decoder that has no room for one more camera takes the packets it is given and answers
 # nothing, no error either (Raspberry Pi 4: two 1080p cameras decode, the third stood in that call for
@@ -454,6 +463,7 @@ class _VideoDecode:
         self.t_rejected = 0.0    # when the first of them was (time.time())
         self.last_err = ""       # the last rejection, for the give-up message
         self.wait_kf = False     # the decoder (re)starts at the next keyframe
+        self.wait_until = None   # ... or at this time, when no packet is marked as one (KEY_START_DECODERS)
         self.headers = None      # parameter sets the decoder in use needs in its keyframes (else None)
         self.copies = False      # the decoder in use hands out device memory (DEVICE_MEMORY_DECODERS)
         self.guard = None        # the decoder in use is called through this (MAY_HANG_DECODERS), else None
@@ -488,6 +498,8 @@ class _VideoDecode:
                     # delivers nothing (a GPU without its firmware, a stream it refuses) is not one
                     logging.debug(f"[VideoWorker] hardware decoder {name} opened; no picture from it yet")
                     self._use(ctx, True, name)
+                    if name.endswith(KEY_START_DECODERS):
+                        self.wait_kf, self.wait_until = True, time.time() + GOP_UNKNOWN_S
                     return
                 w._hw_failed(err, self.codec_name)
         self._use_sw()
@@ -590,7 +602,7 @@ class _VideoDecode:
         self.w._hw_failed(reason, self.codec_name, never=never)
         self._use_sw()
         self.skip_upto, self.skipped = self.last_pts, 0
-        self.wait_kf = not key
+        self.wait_kf, self.wait_until = not key, None
 
     def decode(self, packet):
         """The pictures to show / record for this video packet.  Raises _Reconnect when the
@@ -598,8 +610,11 @@ class _VideoDecode:
         key = packet.is_keyframe
         if self.wait_kf:
             if not key:
-                return []
-            self.wait_kf = False
+                if self.wait_until is None or time.time() < self.wait_until:
+                    return []
+                logging.debug(f"[VideoWorker] no packet marked as a key picture in {GOP_UNKNOWN_S:.0f} s: "
+                              f"{self.name} is given the stream as it comes")
+            self.wait_kf, self.wait_until = False, None
 
         if self.trial is None and key and not self.is_hw and self.w._hw_retry_due():
             self._start_trial()
@@ -1497,8 +1512,8 @@ class VideoWorker(QThread):
                         if not decoding:
                             decoding = True
                             dec.open()
-                            dec.wait_kf = passed            # what went by is missing: on with a key picture
                             if passed:
+                                dec.wait_kf = True          # what went by is missing: on with a key picture
                                 logging.info("[VideoWorker] the camera's pictures are decoded again, from its next "
                                              "key picture on: something takes them now")
                         frames = dec.decode(packet)
