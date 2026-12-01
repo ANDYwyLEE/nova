@@ -392,6 +392,7 @@ def mac_version(text=None):
 
 
 MAC_APP_CACHE = os.path.join("~", "Library", "Caches", "nova")
+MACSELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "macself.py")    # beside this file, wherever HERE points
 _mac_apps = {}
 
 
@@ -499,10 +500,9 @@ def answering_for_itself(run, environ, macos=None, app=mac_python_app):
     binary, why = app(run[0])
     if binary is None:
         return run, why
-    macself = os.path.join(HERE, "macself.py")
     if not binary:
-        return [run[0], macself] + list(run), None
-    return [run[0], macself, "--venv", run[0], binary] + list(run[1:]), None
+        return [run[0], MACSELF] + list(run), None
+    return [run[0], MACSELF, "--venv", run[0], binary] + list(run[1:]), None
 
 
 def mode_of(argv):
