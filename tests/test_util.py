@@ -499,23 +499,23 @@ def test_v4l2_decoders_are_the_devices_that_take_a_stream(monkeypatch):
 
 
 
-def test_started_by_names_another_process_only():
-    """macOS: the Terminal or ssh login that answers for a camera process.  The system names the process
-    itself once that one has ended (and for a process that answers for itself), which is no answer."""
-    assert util.started_by(500, lambda pid: (434, "Terminal")) == (434, "Terminal")
-    assert util.started_by(500, lambda pid: (1246, "")) == (1246, "")      # a name the system does not give
-    assert util.started_by(500, lambda pid: (500, "Python")) is None
-    assert util.started_by(500, lambda pid: (1, "launchd")) is None
-    assert util.started_by(500, lambda pid: (-1, "")) is None
+def test_answers_for_names_the_process_behind_this_one():
+    """macOS: the Terminal or ssh login that answers for a camera process, or the process itself when the
+    launcher started it to answer for itself."""
+    assert util.answers_for(500, lambda pid: (434, "Terminal")) == (434, "Terminal")
+    assert util.answers_for(500, lambda pid: (1246, "")) == (1246, "")      # a name the system does not give
+    assert util.answers_for(500, lambda pid: (500, "Python")) == (500, "Python")
+    assert util.answers_for(500, lambda pid: (1, "launchd")) is None
+    assert util.answers_for(500, lambda pid: (-1, "")) is None
 
     def no_symbol(pid):
         raise AttributeError("dlsym(RTLD_DEFAULT, responsibility_get_pid_responsible_for_pid): symbol not found")
-    assert util.started_by(500, no_symbol) is None
-    here = util.started_by()
+    assert util.answers_for(500, no_symbol) is None
+    here = util.answers_for()
     if not util.MAC:
         assert here is None
     else:
-        assert here is None or (here[0] > 1 and here[0] != os.getpid() and isinstance(here[1], str))
+        assert here is None or (here[0] > 1 and isinstance(here[1], str))
 
 
 def test_process_gone():

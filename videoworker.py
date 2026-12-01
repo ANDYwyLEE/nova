@@ -24,7 +24,7 @@ import logsync  # installs logging.verbose / logging.trace
 from mytools import Skipper, FrameRator, Clock
 from util import (LINUX, MAC, WSL, mask_url, display_url, vaapi_node, short_err as _short_err, hw_err as _hw_err,
                   accel_obstacle, v4l2_decoders, KNOWN_HWACCELS, cpu_idle, NVIDIA_ACCELS, ADAPTER_ACCELS,
-                  nvidia_driver_missing, started_by, process_gone)
+                  nvidia_driver_missing, answers_for, process_gone)
 from codec_names import get_friendly_codec_name
 from ffparser import FFmpegParser, for_codec
 from dispframe import DisplayFrame, GL_DIRECT_FORMATS, rgba_array
@@ -790,7 +790,7 @@ class VideoWorker(QThread):
         self._gpu_given = gpu not in (None, "") or bool(os.getenv("NOVA_GPU_DEVICES"))
         self._gpu_warned = False
         self._unreachable = None        # last probe failure, to log state changes once
-        self._started_by = started_by() # macOS: (pid, name) of the Terminal or ssh login that answers for this process
+        self._answers_for = answers_for()   # macOS: (pid, name) of the Terminal or ssh login behind this process, or itself
         self._last_fail = None          # last connection failure logged (repeats are logged at DEBUG)
         self._url_warned = False
         self._url_hint = ""             # appended to a failure overlay when the URL cannot be parsed
@@ -1016,17 +1016,12 @@ class VideoWorker(QThread):
             if not self.run_flag:
                 return None
             if reason is not None:
-                gone = self._starter_gone(reason)
-                self.stat_sig.emit(f"Unreachable:\n{reason}" + (
-                    f"\n(macOS: {gone}, where Nova was started,\nis gone: nova stop, then nova start)" if gone else ""))
+                shown, said = self._mac_refusal(reason)
+                self.stat_sig.emit(f"Unreachable:\n{reason}{shown}")
                 if reason != self._unreachable:
                     logging.info(f"[VideoWorker] unreachable, retrying every 10 s: {reason} [{_mask(file)}]")
-                    if gone:
-                        logging.warning(
-                            f"[VideoWorker] ⚠️ macOS keeps this process off the local network: {gone}, where Nova "
-                            f"was started, has ended, and no camera will answer this process again. `nova stop`, "
-                            f"then `nova start` in a Terminal that stays open or over an ssh login that stays "
-                            f"(docs/troubleshooting.md)")
+                    if said:
+                        logging.warning(f"[VideoWorker] ⚠️ {said} (docs/troubleshooting.md)")
                     self._unreachable = reason
                     self._last_fail = None
                 else:
@@ -1076,17 +1071,29 @@ class VideoWorker(QThread):
             logging.debug(f"[VideoWorker] probe of {host}:{port} skipped: {type(e).__name__}")
             return None
 
-    def _starter_gone(self, reason):
-        """The program this process was started from, when it has ended and macOS (15 and later) keeps the
-        process off the local network for that: "Terminal", "the ssh login".  "" otherwise.
-        A camera that is switched off does not answer, and a port nothing listens on refuses; the system's
-        own refusal comes back as "No route to host" within a millisecond (MacBook Pro M6, macOS 27.0:
-        0.3 ms, from the first connection three seconds after Terminal had quit), so that error together
-        with a starter that is gone is this case and no other."""
-        who = self._started_by
-        if not who or not reason.endswith(_strerror(errno.EHOSTUNREACH)) or not process_gone(who[0]):
-            return ""
-        return "the ssh login" if who[1].startswith("sshd") else who[1] or "the program"
+    def _mac_refusal(self, reason):
+        """(what the window adds, what the log says) when macOS 15 or later is what keeps this process from
+        the camera; ("", "") otherwise.  macOS refuses the local network to a process whose starter, the
+        Terminal or the ssh login, has ended, and to one that answers for itself (the launcher's cameras,
+        macself.py) until the user has allowed Python.  A camera that is switched off does not answer, and a
+        port nothing listens on refuses; the system's own refusal comes back as "No route to host" within a
+        millisecond (MacBook Pro M6, macOS 27.0: 0.3 ms, from the first connection three seconds after
+        Terminal had quit).  With a starter that is gone that error is this case and no other; for a process
+        that answers for itself it is the likely one, and asked as a question."""
+        who = self._answers_for
+        if not who or not reason.endswith(_strerror(errno.EHOSTUNREACH)):
+            return "", ""
+        if who[0] == os.getpid():
+            return ("\n(macOS: is Python allowed under Privacy &\nSecurity, Local Network in System Settings?)",
+                    "macOS refuses this process the local network, it seems: allow Python under System Settings, "
+                    "Privacy & Security, Local Network. macOS asks once, when the first camera is opened, and "
+                    "the answer can be changed there; the camera is tried again every 10 s")
+        if not process_gone(who[0]):
+            return "", ""
+        name = "the ssh login" if who[1].startswith("sshd") else who[1] or "the program"
+        return (f"\n(macOS: {name}, where Nova was started,\nis gone: nova stop, then nova start)",
+                f"macOS keeps this process off the local network: {name}, where Nova was started, has ended, and "
+                f"no camera will answer this process again. `nova stop`, then `nova start`")
 
     def _warn_bad_url(self, url):
         self._url_hint = "\n(check the URL: percent-encode\n/ ? # @ [ ] in the password)"

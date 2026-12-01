@@ -641,15 +641,17 @@ def smart_app_control(read=None):
         return None
 
 
-def started_by(pid=None, ask=None):
+def answers_for(pid=None, ask=None):
     """macOS: (pid, program name) of the process that answers for this one where the system asks whose a
-    process is: the Terminal `nova start` was typed in, the ssh login.  None on another system, for a process
-    that answers for itself, and where the call (a private one of libSystem) is not there.
+    process is: the Terminal a command was typed in, the ssh login, or the process itself (the launcher
+    starts cameras that way on macOS 15 and later, macself.py).  None on another system and where the call
+    (a private one of libSystem) is not there.
 
-    macOS 15 and later keep a process off the local network once that other process has ended: every
-    connection to a camera fails at once with "No route to host", for good.  Asked after the end, the call
-    names the asking process itself (macOS 27.0 on an M6: Terminal 1323 → the Python process's own pid), so a
-    camera process asks when it starts and looks later whether that pid still lives (`process_gone`)."""
+    macOS 15 and later keep a process off the local network once that other program has ended, and a process
+    that answers for itself until the user has allowed it: every connection to a camera then fails at once
+    with "No route to host".  Asked after the other program's end, the call names the asking process (macOS
+    27.0 on an M6: Terminal 1323, then the Python process's own pid), so a camera process asks when it starts
+    and looks later whether that pid still lives (`process_gone`)."""
     if ask is None:
         if not MAC:
             return None
@@ -668,9 +670,7 @@ def started_by(pid=None, ask=None):
         owner, name = ask(pid)
     except (OSError, AttributeError, ValueError, TypeError):
         return None
-    if owner <= 1 or owner == pid:
-        return None
-    return owner, name
+    return (owner, name) if owner > 1 else None
 
 
 def process_gone(pid):

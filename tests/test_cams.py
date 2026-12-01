@@ -264,3 +264,106 @@ def test_commands_that_need_qt_say_so_on_a_cpu_that_cannot_run_it(monkeypatch, c
             cams.main([cmd])
         assert str(e.value) == "nova: this CPU has no SSE4.2, and PySide6 6.12.0 is built for it"
     assert cams.main(["-h"]) == 0 and "nova start" in capsys.readouterr().out      # what needs no Qt still answers
+
+
+def test_a_mac_starts_cameras_that_answer_for_themselves():
+    """macOS 15 and later take the local network from a camera when the Terminal it was started in quits:
+    the launcher starts cameras through macself.py there, as the Python.app whose signature macOS can match to
+    the user's "allow", and NOVA_MAC_SELF=0 keeps the old way."""
+    run = ["/v/python", "-u", "/n/nova.py", "--camera", "yard"]
+    copy = lambda python: ("/c/Python.app/Contents/MacOS/Python", None)
+    asis = lambda python: ("", None)
+    never = lambda python: (_ for _ in ()).throw(AssertionError("not to be asked"))
+    assert cams.answering_for_itself(run, {}, macos=0, app=never) == (run, None)            # not a Mac
+    assert cams.answering_for_itself(run, {}, macos=14, app=never) == (run, None)           # no such rule before 15
+    for macos in (15, 27):
+        out, why = cams.answering_for_itself(run, {}, macos=macos, app=copy)
+        assert why is None and out[0] == run[0] and os.path.basename(out[1]) == "macself.py" and os.path.isfile(out[1])
+        assert out[2:] == ["--venv", "/v/python", "/c/Python.app/Contents/MacOS/Python", "-u", "/n/nova.py", "--camera", "yard"]
+    out, why = cams.answering_for_itself(run, {}, macos=27, app=asis)                       # a Python.app signed as itself
+    assert why is None and out[2:] == run and os.path.basename(out[1]) == "macself.py"
+    # no Python.app that macOS could match: answering for itself, the camera would never get a picture
+    assert cams.answering_for_itself(run, {}, macos=27, app=lambda python: (None, "not a framework build")) == \
+        (run, "not a framework build")
+    for no in ("0", "no", "off", "False", " 0 "):
+        assert cams.answering_for_itself(run, {"NOVA_MAC_SELF": no}, macos=27, app=never) == (run, None)
+    assert cams.answering_for_itself(run, {"NOVA_MAC_SELF": "1"}, macos=27, app=copy)[0] != run
+    assert (cams.mac_version("15.8.3"), cams.mac_version("27.0"), cams.mac_version(""), cams.mac_version("x.1")) == (15, 27, 0, 0)
+    if sys.platform != "darwin":
+        assert cams.mac_version() == 0 and cams.answering_for_itself(run, {}) == (run, None)
+    assert "nova.py" in " ".join(cams.answering_for_itself(run, {}, macos=27, app=copy)[0])    # `alive` knows a camera by that
+
+
+class _Mac:
+    """A Python with a Python.app, and a codesign, for mac_python_app: what was run, what is signed how."""
+    def __init__(self, tmp_path, signed="INS@1wxSBi", framework=True, sign_ok=True, exe=None):
+        import plistlib
+        self.base = tmp_path / "Python.framework" / "Versions" / "3.12"
+        self.python = str(tmp_path / "venv" / "bin" / "python")
+        self.exe = exe or self.python
+        self.app = self.base / "Resources" / "Python.app"
+        self.signed = {}
+        self.sign_ok = sign_ok
+        self.ran = []
+        if framework:
+            (self.app / "Contents" / "MacOS").mkdir(parents=True)
+            (self.app / "Contents" / "MacOS" / "Python").write_bytes(b"binary")
+            with open(self.app / "Contents" / "Info.plist", "wb") as f:
+                plistlib.dump({"CFBundleIdentifier": "org.python.python", "CFBundleExecutable": "Python"}, f)
+            self.signed[str(self.app)] = signed
+
+    def run(self, argv, **kw):
+        import types
+        self.ran.append(argv[:5])
+        if argv[0] == self.python:
+            return types.SimpleNamespace(returncode=0, stdout=f"{self.exe}\n{self.base}\nPython\n", stderr="")
+        if argv[:2] == ["codesign", "-dv"]:
+            ident = self.signed.get(argv[2])
+            if ident is None:
+                return types.SimpleNamespace(returncode=1, stdout="", stderr=f"{argv[2]}: code object is not signed at all\n")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr=f"Executable={argv[2]}\nIdentifier={ident}\nSignature=adhoc\n")
+        if argv[:4] == ["codesign", "--force", "--sign", "-"]:
+            if not self.sign_ok:
+                return types.SimpleNamespace(returncode=1, stdout="", stderr="error: The specified item could not be found in the keychain.\n")
+            assert argv[4] == "--identifier"
+            self.signed[argv[6]] = argv[5]
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(argv)
+
+
+def test_a_mac_python_app_macos_cannot_match_is_copied_and_signed_as_itself(tmp_path):
+    """MacPorts' Python.app carries the linker's signature under the name of the installer's temporary file:
+    macOS lists Python as allowed and refuses the process (MacBook Pro M6, 2026-12-01).  The launcher keeps a
+    copy signed under the bundle's own identifier and makes it again when the original changes."""
+    mac, cache = _Mac(tmp_path), str(tmp_path / "cache")
+    binary, why = cams.mac_python_app(mac.python, cache, mac.run)
+    assert why is None and binary.startswith(cache) and binary.endswith(os.path.join("Python.app", "Contents", "MacOS", "Python"))
+    assert open(binary, "rb").read() == b"binary"
+    copy = os.path.dirname(os.path.dirname(os.path.dirname(binary)))
+    assert mac.signed[copy] == "org.python.python" and mac.signed[str(mac.app)] == "INS@1wxSBi"     # the original is left alone
+    signs = lambda: sum(a[:2] == ["codesign", "--force"] for a in mac.ran)
+    assert signs() == 1
+    assert cams.mac_python_app(mac.python, cache, mac.run) == (binary, None) and signs() == 1         # kept
+    (mac.app / "Contents" / "MacOS" / "Python").write_bytes(b"a newer binary")                        # Python was upgraded
+    assert cams.mac_python_app(mac.python, cache, mac.run) == (binary, None) and signs() == 2
+    assert open(binary, "rb").read() == b"a newer binary"
+    del mac.signed[copy]                                                                              # a copy that lost its signature
+    assert cams.mac_python_app(mac.python, cache, mac.run) == (binary, None) and signs() == 3
+
+
+def test_a_mac_python_app_that_fits_is_used_as_it_is_and_one_that_cannot_be_made_is_said(tmp_path):
+    mac = _Mac(tmp_path, signed="org.python.python")                    # python.org's
+    assert cams.mac_python_app(mac.python, str(tmp_path / "cache"), mac.run) == ("", None)
+    assert not os.path.exists(tmp_path / "cache")
+    mac = _Mac(tmp_path / "intel", signed=None)                         # not signed at all (MacPorts on an Intel Mac)
+    binary, why = cams.mac_python_app(mac.python, str(tmp_path / "cache2"), mac.run)
+    assert why is None and os.path.isfile(binary)
+    mac = _Mac(tmp_path / "plain", framework=False)                     # no Python.app: nothing macOS could ask about
+    binary, why = cams.mac_python_app(mac.python, str(tmp_path / "cache3"), mac.run)
+    assert binary is None and "no Python.app" in why
+    mac = _Mac(tmp_path / "nosign", sign_ok=False)
+    binary, why = cams.mac_python_app(mac.python, str(tmp_path / "cache4"), mac.run)
+    assert binary is None and "codesign did not sign" in why and "keychain" in why
+    mac = _Mac(tmp_path / "wrapper", exe="/opt/local/bin/python3.12")   # [defaults] python = a script that starts Python
+    binary, why = cams.mac_python_app(mac.python, str(tmp_path / "cache5"), mac.run)
+    assert binary is None and "not the interpreter itself" in why

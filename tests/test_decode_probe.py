@@ -142,7 +142,7 @@ def test_a_starter_that_has_ended_is_named_with_the_macs_refusal(worker, monkeyp
         caplog.clear()
         return out
 
-    worker._started_by = (ended_pid, "Terminal")
+    worker._answers_for = (ended_pid, "Terminal")
     assert worker._open_container("rtsp://u:secret@192.168.1.38/x") is None
     assert shown[-1].startswith(f"Unreachable:\n{no_route}\n(macOS: Terminal, where Nova was started,")
     assert "nova stop, then nova start" in shown[-1]
@@ -152,16 +152,25 @@ def test_a_starter_that_has_ended_is_named_with_the_macs_refusal(worker, monkeyp
     assert not texts()                                            # said once, like the line above it
 
     worker._unreachable = None
-    worker._started_by = (ended_pid, "sshd-session")
+    worker._answers_for = (ended_pid, "sshd-session")
     worker._open_container("rtsp://192.168.1.38/x")
     assert "(macOS: the ssh login, where Nova was started," in shown[-1]
 
-    for started_by, reason in (((os.getpid(), "Terminal"), no_route),              # Terminal is still there
-                               (None, no_route),                                   # not a Mac, or nothing to ask
-                               ((ended_pid, "Terminal"), "192.168.1.38:554 does not answer"),
-                               ((ended_pid, "Terminal"), "192.168.1.38:554: Connection refused")):
+    # a camera the launcher started answers for itself, and macOS refuses it until the user has allowed Python
+    worker._unreachable = None
+    worker._answers_for = (os.getpid(), "Python")
+    texts()
+    worker._open_container("rtsp://192.168.1.38/x")
+    assert shown[-1].startswith(f"Unreachable:\n{no_route}\n(macOS: is Python allowed under Privacy &")
+    assert sum("allow Python under System Settings, Privacy & Security, Local Network" in t for t in texts()) == 1
+
+    for answers_for, reason in (((1, "launchd"), no_route),                        # the starter is still there
+                                (None, no_route),                                  # not a Mac, or nothing to ask
+                                ((ended_pid, "Terminal"), "192.168.1.38:554 does not answer"),
+                                ((os.getpid(), "Python"), "192.168.1.38:554 does not answer"),
+                                ((ended_pid, "Terminal"), "192.168.1.38:554: Connection refused")):
         worker._unreachable = None
-        worker._started_by = started_by
+        worker._answers_for = answers_for
         monkeypatch.setattr(worker, "_probe_host", lambda file, t, reason=reason: reason)
         texts()
         worker._open_container("rtsp://192.168.1.38/x")

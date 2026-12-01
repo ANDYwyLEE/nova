@@ -30,6 +30,7 @@ PIDS_LOCK = os.path.join(HERE, ".nova-pids.lock")
 LOGDIR = os.path.join(HERE, "logs")
 LAYOUTS = os.path.join(HERE, "layouts")
 WINDOWS = os.name == "nt"
+MAC = sys.platform == "darwin"
 RESERVED = ("defaults", "env")
 VENV_PYTHON = (("venv/Scripts/python.exe",) if WINDOWS else ("venv/bin/python", "venv/bin/python3"))
 HEADLESS_FLAGS = ("--headless", "--no-gui")
@@ -375,6 +376,133 @@ def process_env(env, gpu):
     if gpu is not None:
         e["NOVA_GPU_DEVICES"] = gpu
     return e
+
+
+def mac_version(text=None):
+    """The macOS version's first number (15 for "15.8.3"); 0 on another system or when it cannot be read."""
+    if text is None:
+        if not MAC:
+            return 0
+        import platform
+        text = platform.mac_ver()[0]
+    try:
+        return int(str(text).split(".")[0])
+    except ValueError:
+        return 0
+
+
+MAC_APP_CACHE = os.path.join("~", "Library", "Caches", "nova")
+_mac_apps = {}
+
+
+def mac_python_app(python, cache=None, run=subprocess.run):
+    """macOS: (the program a camera has to be to answer for itself, None), or (None, why it cannot).
+
+    macOS applies the user's "allow" for the local network to a process whose signature names the application
+    the question was about.  Python from MacPorts fails that: its Python.app is signed by the linker under the
+    name its installer's temporary file had (`Identifier=INS@1wxSBi`, Info.plist not bound; on an Intel Mac
+    it is not signed at all).  Privacy & Security then lists Python with its switch on, and the system log
+    says "Local network allowed by preference for Python", while every connection of the process is refused
+    (MacBook Pro M6, macOS 27.0, 2026-12-01).  A copy of that Python.app signed ad hoc under its own bundle
+    identifier got through at the first try.  So: the application as it is when its signature fits ("" then:
+    nothing to run in its place), else such a copy under ~/Library/Caches/nova, made when the original
+    changes.  A copy under another name and identifier does not do: macOS takes it for Python by the UUID of
+    its binary, does not ask, and refuses it.
+    Needs a framework build of Python (MacPorts, python.org, Homebrew) and `codesign` (Xcode's tools)."""
+    if python in _mac_apps and cache is None:
+        return _mac_apps[python]
+    result = _mac_python_app(python, os.path.expanduser(MAC_APP_CACHE) if cache is None else cache, run)
+    if cache is None:
+        _mac_apps[python] = result
+    return result
+
+
+def _mac_python_app(python, cache, run):
+    import plistlib
+    import shutil
+    try:
+        asked = run([python, "-c", "import sys, sysconfig; print(sys.executable); print(sys.base_prefix); "
+                                   "print(sysconfig.get_config_var('PYTHONFRAMEWORK') or '')"],
+                    capture_output=True, text=True, timeout=60)
+        exe, base, framework = (asked.stdout.splitlines() + ["", "", ""])[:3]
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"{python} did not say what it is ({e})"
+    if os.path.abspath(exe) != os.path.abspath(python):
+        return None, f"{os.path.basename(python)} is not the interpreter itself but something that starts it"
+    app = os.path.join(base, "Resources", "Python.app")
+    info = os.path.join(app, "Contents", "Info.plist")
+    try:
+        with open(info, "rb") as f:
+            plist = plistlib.load(f)
+        ident, name = plist["CFBundleIdentifier"], plist["CFBundleExecutable"]
+    except (OSError, KeyError, ValueError) as e:
+        return None, (f"this Python has no Python.app ({'a framework build' if framework else 'not a framework build'}; "
+                      f"{type(e).__name__})")
+    binary = os.path.join(app, "Contents", "MacOS", name)
+
+    def signed_as(path):
+        try:
+            out = run(["codesign", "-dv", path], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        m = re.search(r"^Identifier=(.+)$", out.stderr or "", re.M)
+        return m.group(1).strip() if out.returncode == 0 and m else None
+
+    if signed_as(app) == ident:
+        return "", None                             # python.org's: the question and the process agree
+    try:
+        st = os.stat(binary)
+    except OSError as e:
+        return None, f"{binary}: {e.strerror}"
+    stamp = f"{binary}\n{st.st_size}\n{st.st_mtime_ns}\n{ident}\n"
+    home = os.path.join(cache, "python-" + hashlib.sha256(binary.encode()).hexdigest()[:12])
+    copy = os.path.join(home, "Python.app")
+    ours = os.path.join(copy, "Contents", "MacOS", name)
+    try:
+        with open(os.path.join(home, "made-from"), encoding="utf-8") as f:
+            fresh = f.read() == stamp
+    except OSError:
+        fresh = False
+    if fresh and os.path.isfile(ours) and signed_as(copy) == ident:
+        return ours, None
+    try:
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home, exist_ok=True)
+        shutil.copytree(app, copy, symlinks=True)
+        done = run(["codesign", "--force", "--sign", "-", "--identifier", ident, copy],
+                   capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError, shutil.Error) as e:
+        return None, f"no signed copy of Python.app could be made ({e})"
+    if done.returncode != 0 or signed_as(copy) != ident:
+        return None, ("codesign did not sign a copy of Python.app"
+                      + (f" ({(done.stderr or '').strip().splitlines()[-1]})" if (done.stderr or "").strip() else ""))
+    with open(os.path.join(home, "made-from"), "w", encoding="utf-8") as f:
+        f.write(stamp)
+    return ours, None
+
+
+def answering_for_itself(run, environ, macos=None, app=mac_python_app):
+    """(the command a camera is started with on macOS 15 and later, None), or (run as it is, why).
+
+    Through macself.py, which turns into the camera's process and has macOS take that process, not the Terminal
+    or the ssh login `nova start` was typed in, as the one it asks about the local network.  Started the plain
+    way, every camera lost its pictures ten seconds after Terminal had quit, for good (macOS 27.0 on a MacBook
+    Pro M6; after an ssh session's end also macOS 15.8 on an Intel iMac).  The price: macOS asks the user once
+    whether Python may reach the local network.  A process that answers for itself with a signature macOS
+    cannot match to that answer would never get a picture (mac_python_app), so without a Python.app that fits
+    the camera is started as before, and `nova start` says why.
+    NOVA_MAC_SELF=0, in the environment or under [env], starts cameras as before: no question, and a wall that
+    lasts as long as its Terminal."""
+    macos = mac_version() if macos is None else macos
+    if macos < 15 or str(environ.get("NOVA_MAC_SELF", "")).strip().lower() in ("0", "no", "off", "false"):
+        return run, None
+    binary, why = app(run[0])
+    if binary is None:
+        return run, why
+    macself = os.path.join(HERE, "macself.py")
+    if not binary:
+        return [run[0], macself] + list(run), None
+    return [run[0], macself, "--venv", run[0], binary] + list(run[1:]), None
 
 
 def mode_of(argv):
@@ -847,7 +975,7 @@ def cmd_start(defaults, env, cams, args, record=False):
     pids = read_pids()
     sweep_controls(pids)
     stagger = float(defaults.get("stagger", 0.5)) if defaults else 0.5
-    launched, failed = [], 0
+    launched, failed, mac_said = [], 0, False
     layout = load_layout(args.layout) if args.layout else None
     if layout and not args.ids:
         # a layout says which cameras are open, `enabled` does not apply
@@ -890,6 +1018,11 @@ def cmd_start(defaults, env, cams, args, record=False):
             log.flush()
             kw = {"cwd": HERE, "env": process_env(env, gpu), "stdout": log, "stderr": subprocess.STDOUT,
                   "stdin": subprocess.DEVNULL}
+            run, why = answering_for_itself(run, kw["env"])
+            if why and not mac_said:
+                mac_said = True
+                print(f"macOS: the cameras depend on this Terminal (or ssh login) for the local network and lose "
+                      f"their pictures when it ends: {why}")
             if WINDOWS:
                 # no console of its own: closing the terminal no longer takes the cameras with it;
                 # stop goes through the control channel

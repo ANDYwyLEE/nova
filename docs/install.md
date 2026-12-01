@@ -258,7 +258,7 @@ What VideoToolbox accelerates is decided by the Mac, not by the wheel: H.264 on 
 
 Every camera window is a process of its own, so the Dock shows one Nova icon per open window; their name there is Python, the program that runs them.
 
-Leave Terminal open for as long as the wall is to run, and the ssh session when it was started over ssh: macOS 15 and later take the local network from the cameras' processes when the program they were started from ends. Ten seconds after Terminal has quit the pictures stop, and the windows say `Unreachable: … No route to host` with the reason and what to do ([troubleshooting](troubleshooting.md#connection-and-decoding)).
+On macOS 15 and later macOS asks once whether Python may find devices on the local network: allow it. `nova start` and `nova record` start every camera as a process that answers to macOS for itself, which is why the question names Python and not Terminal, and why the wall plays on when Terminal is quit or the ssh session it was started from has closed. Until Python is allowed no camera answers, and the windows say `Unreachable: … No route to host (macOS: is Python allowed under Privacy & Security, Local Network in System Settings?)`: the switch is there, and macOS does not ask a second time. For this the launcher keeps a copy of Python's own application, 64 KB under `~/Library/Caches/nova`, signed under Python's name, since MacPorts installs it signed under the name of a temporary file and macOS then lists Python as allowed and refuses it all the same. `NOVA_MAC_SELF=0` starts the cameras as before: no question, and a wall that ends with its Terminal ([troubleshooting](troubleshooting.md#connection-and-decoding)).
 
 ## Updating
 
