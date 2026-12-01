@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -495,3 +497,33 @@ def test_v4l2_decoders_are_the_devices_that_take_a_stream(monkeypatch):
     monkeypatch.setattr(util, "LINUX", False)
     assert util.v4l2_decoders() is None
 
+
+
+def test_started_by_names_another_process_only():
+    """macOS: the Terminal or ssh login that answers for a camera process.  The system names the process
+    itself once that one has ended (and for a process that answers for itself), which is no answer."""
+    assert util.started_by(500, lambda pid: (434, "Terminal")) == (434, "Terminal")
+    assert util.started_by(500, lambda pid: (1246, "")) == (1246, "")      # a name the system does not give
+    assert util.started_by(500, lambda pid: (500, "Python")) is None
+    assert util.started_by(500, lambda pid: (1, "launchd")) is None
+    assert util.started_by(500, lambda pid: (-1, "")) is None
+
+    def no_symbol(pid):
+        raise AttributeError("dlsym(RTLD_DEFAULT, responsibility_get_pid_responsible_for_pid): symbol not found")
+    assert util.started_by(500, no_symbol) is None
+    here = util.started_by()
+    if not util.MAC:
+        assert here is None
+    else:
+        assert here is None or (here[0] > 1 and here[0] != os.getpid() and isinstance(here[1], str))
+
+
+def test_process_gone():
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    if util.WINDOWS:                                # os.kill(pid, 0) is a Ctrl+C there: never asked
+        assert not util.process_gone(p.pid)
+        return
+    assert util.process_gone(p.pid)
+    assert not util.process_gone(os.getpid())
+    assert not util.process_gone(1)                 # another user's process that lives: EPERM, not gone

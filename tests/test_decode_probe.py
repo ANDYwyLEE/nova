@@ -1,6 +1,10 @@
 """The TCP probe before av.open(): bad URLs, several addresses, DNS that hangs, stop()."""
+import errno
 import logging
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -111,3 +115,55 @@ def test_open_container_keeps_retrying_on_a_bad_url(worker, caplog, monkeypatch)
     assert worker._open_container("rtsp://admin:se/cret@127.0.0.1:1/stream") is None
     assert shown and shown[-1].startswith("Failed:") and "percent-encode" in shown[-1]
     assert not any("cret" in r.getMessage() for r in caplog.records)
+
+
+@pytest.fixture
+def ended_pid():
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a Mac's case; os.kill(pid, 0) is a Ctrl+C on Windows")
+def test_a_starter_that_has_ended_is_named_with_the_macs_refusal(worker, monkeypatch, caplog, ended_pid):
+    """macOS 15 and later keep a process off the local network once the Terminal or the ssh login it was
+    started from has ended: every camera says "No route to host" at once and for good (MacBook Pro M6,
+    2026-12-01: three seconds after Terminal had quit).  The window and the log say what happened and what
+    to do; a camera that is unreachable for any other reason gets the line it always had."""
+    no_route = f"192.168.1.38:554: {os.strerror(errno.EHOSTUNREACH)}"
+    monkeypatch.setattr(worker, "_probe_host", lambda file, t: no_route)
+    worker.clock.sleep = lambda ms: None
+    shown = []
+    worker.stat_sig.connect(shown.append)
+    caplog.set_level(logging.INFO)
+
+    def texts():
+        out = [r.getMessage() for r in caplog.records]
+        caplog.clear()
+        return out
+
+    worker._started_by = (ended_pid, "Terminal")
+    assert worker._open_container("rtsp://u:secret@192.168.1.38/x") is None
+    assert shown[-1].startswith(f"Unreachable:\n{no_route}\n(macOS: Terminal, where Nova was started,")
+    assert "nova stop, then nova start" in shown[-1]
+    log = texts()
+    assert sum("off the local network: Terminal," in t for t in log) == 1 and not any("secret" in t for t in log)
+    assert worker._open_container("rtsp://u:secret@192.168.1.38/x") is None
+    assert not texts()                                            # said once, like the line above it
+
+    worker._unreachable = None
+    worker._started_by = (ended_pid, "sshd-session")
+    worker._open_container("rtsp://192.168.1.38/x")
+    assert "(macOS: the ssh login, where Nova was started," in shown[-1]
+
+    for started_by, reason in (((os.getpid(), "Terminal"), no_route),              # Terminal is still there
+                               (None, no_route),                                   # not a Mac, or nothing to ask
+                               ((ended_pid, "Terminal"), "192.168.1.38:554 does not answer"),
+                               ((ended_pid, "Terminal"), "192.168.1.38:554: Connection refused")):
+        worker._unreachable = None
+        worker._started_by = started_by
+        monkeypatch.setattr(worker, "_probe_host", lambda file, t, reason=reason: reason)
+        texts()
+        worker._open_container("rtsp://192.168.1.38/x")
+        assert shown[-1] == f"Unreachable:\n{reason}"
+        assert not any("local network" in t for t in texts())

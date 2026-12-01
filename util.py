@@ -641,6 +641,52 @@ def smart_app_control(read=None):
         return None
 
 
+def started_by(pid=None, ask=None):
+    """macOS: (pid, program name) of the process that answers for this one where the system asks whose a
+    process is: the Terminal `nova start` was typed in, the ssh login.  None on another system, for a process
+    that answers for itself, and where the call (a private one of libSystem) is not there.
+
+    macOS 15 and later keep a process off the local network once that other process has ended: every
+    connection to a camera fails at once with "No route to host", for good.  Asked after the end, the call
+    names the asking process itself (macOS 27.0 on an M6: Terminal 1323 → the Python process's own pid), so a
+    camera process asks when it starts and looks later whether that pid still lives (`process_gone`)."""
+    if ask is None:
+        if not MAC:
+            return None
+
+        def ask(pid):
+            import ctypes
+            libc = ctypes.CDLL(None)
+            call = libc.responsibility_get_pid_responsible_for_pid
+            call.argtypes, call.restype = [ctypes.c_int], ctypes.c_int
+            owner = call(pid)
+            path = ctypes.create_string_buffer(4096)        # proc_name() refuses root's sshd-session, this does not
+            n = libc.proc_pidpath(owner, path, len(path)) if owner > 1 else 0
+            return owner, os.path.basename(os.fsdecode(path.value)) if n > 0 else ""
+    pid = os.getpid() if pid is None else pid
+    try:
+        owner, name = ask(pid)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None
+    if owner <= 1 or owner == pid:
+        return None
+    return owner, name
+
+
+def process_gone(pid):
+    """True when no process has this pid any more (one of another user's that lives is not gone).  Never
+    True on Windows, where os.kill(pid, 0) is no question but a Ctrl+C sent to that process group."""
+    if WINDOWS:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def av_import_help(e):
     """What to tell a user whose `import av` raised `e`.  PyAV that is not installed is one thing; one
     that is installed and cannot load is a build of one's own whose FFmpeg has lost a system library

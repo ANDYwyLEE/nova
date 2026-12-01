@@ -258,6 +258,8 @@ What VideoToolbox accelerates is decided by the Mac, not by the wheel: H.264 on 
 
 Every camera window is a process of its own, so the Dock shows one Nova icon per open window; their name there is Python, the program that runs them.
 
+Leave Terminal open for as long as the wall is to run, and the ssh session when it was started over ssh: macOS 15 and later take the local network from the cameras' processes when the program they were started from ends. Ten seconds after Terminal has quit the pictures stop, and the windows say `Unreachable: … No route to host` with the reason and what to do ([troubleshooting](troubleshooting.md#connection-and-decoding)).
+
 ## Updating
 
 ```bash
