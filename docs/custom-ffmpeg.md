@@ -68,7 +68,7 @@ curl -LO https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz && tar xJf ffmpeg-9.0.2
 make -j"$(nproc)" && make install
 
 export PATH=$HOME/deps/bin:$PATH LD_LIBRARY_PATH=$HOME/deps/lib
-ffmpeg -hide_banner -decoders | grep -E "cuvid|vaapi"; ffmpeg -protocols | grep srt
+ffmpeg -hide_banner -decoders | grep cuvid; ffmpeg -hide_banner -hwaccels | grep vaapi; ffmpeg -hide_banner -protocols | grep srt
 
 # av against it (pip fetches Cython and builds the extension; a minute or two). --force-reinstall, because the
 # venv of the install guide already holds the av wheel and pip would answer "Requirement already satisfied"
@@ -92,6 +92,7 @@ What to expect from the result:
 - **Access**: the render node belongs to the group `render`. A desktop login is given access to it; over ssh or in a service the user has to be in that group (`sudo usermod -aG render $USER`, then log in again), or VAAPI answers `No VA display found for device /dev/dri/renderD…` and the camera decodes in software.
 - Measured on the Intel GPU (UHD 770): a 1080p window with VAAPI decoding at 10 fps 2.4 % of a core, at 20 fps 5.8 %; decoding plus `h264_vaapi` recording 5 % and 200 MB per 10 fps camera, six cameras at once 42 % of a core.
 - Measured on an AMD GPU (the Radeon graphics of a Ryzen 9 9955HX, Mesa 26.0, a second machine built by this recipe, with an RTX 4060 as `renderD128` beside it): decoding plus `h264_vaapi` recording 1.9 % of a core at 10 fps and 3.0 % at 20 fps, 240 MB each; `-e hevc_vaapi` the same. At its default quality `h264_vaapi` wrote 2.0 Mbit/s there for the 1080p camera at 10 fps that Intel records in 1.8, and `hevc_vaapi` 1.4; `--ffmpeg "-b:v 2M"` gives 1.9. Run from an ssh login, with the user in the `render` group. `vainfo` lists no AV1 encoder for this GPU.
+- Measured on an older AMD GPU (Radeon Vega 8 of a Ryzen 5 3550H, 4 cores, Mesa 26.0, Ubuntu 26.04.1 with a GNOME login on Wayland; built by this recipe without the NVIDIA lines on 2026-12-01: `./configure` 19 s, `make` 5 min 29 s on its 8 threads, `pip install --no-binary av` 2 min 6 s, `['vaapi', 'drm']`). Recording without a window, decoding and `h264_vaapi`: 7.7 % of a core for a 1080p camera at 10 fps, 16 % at 17 fps and for a 25 fps HEVC camera, 235 MB each; `-e hevc_vaapi` the same; `-e copy` 1.8 to 4.8 %. The same three cameras through `libx264` after software decoding: 87 %, 236 % and 107 %. In an `--opengl` window VAAPI saves less than the recording does, since the pictures still come back to memory to be drawn: 9.4 % against 9.6 % at 10 fps, 18.9 against 23.7 at 17 fps, 22.0 against 25.6 for the HEVC camera at 25 fps. The render node needs no group there: the desktop login gives the user access to it, and that holds for a camera started over ssh while that user is logged in.
 
 ## Raspberry Pi 5: the board's HEVC decoder
 

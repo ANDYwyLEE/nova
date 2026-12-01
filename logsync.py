@@ -239,6 +239,9 @@ def recent_av_errors(since, limit=3):
     return out
 
 
+PYOPENGL_LOADER = "OpenGL.platform.ctypesloader"
+
+
 def setup_av_logging():
     """FFmpeg's log follows -l: the threshold from AV_THRESHOLDS, the libav logger at the Nova level
     (PyAV pins it to WARNING at import), AVNoiseFilter and CredentialMaskFilter on every root
@@ -260,6 +263,10 @@ def setup_av_logging():
         handler.addFilter(CredentialMaskFilter())     # masks every record, PyAV's included
     av.logging.set_level(threshold)
     libva_level(level, bool(raw))
+    # PyOpenGL says "Failed to load library ( 'libOpenGL.so.0' ): ... cannot open shared object file" at INFO
+    # where GLVND's libOpenGL is not installed (Ubuntu 26.04 by the install guide: package libopengl0), and
+    # then loads libGL, which is all it needs.  The first line of every camera's log there: one for -l DEBUG.
+    logging.getLogger(PYOPENGL_LOADER).setLevel(logging.NOTSET if level <= logging.DEBUG else logging.WARNING)
     libav = logging.getLogger("libav")
     libav.setLevel(1 if raw else level)
     libav.propagate = True

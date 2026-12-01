@@ -43,6 +43,7 @@ Every combination below was run with real cameras, most of them recording severa
 | Ubuntu 26.04 | Intel UHD 770 (13th generation) | wheel + two packages | `qsv` | `h264_qsv`, `hevc_qsv` |
 | Ubuntu 26.04 | Intel UHD 770 | [custom FFmpeg](custom-ffmpeg.md) | `vaapi` | `h264_vaapi`, `hevc_vaapi` |
 | Ubuntu 26.04 | AMD Radeon (Ryzen 9 9955HX, Mesa 26) | [custom FFmpeg](custom-ffmpeg.md) | `vaapi` | `h264_vaapi`, `hevc_vaapi` |
+| Ubuntu 26.04, a GNOME login on Wayland | AMD Radeon Vega 8 (Ryzen 5 3550H, 2019; Mesa 26) | wheel; [custom FFmpeg](custom-ffmpeg.md) | software with the wheel; `vaapi` for H.264 and HEVC cameras | `libx264`; `h264_vaapi`, `hevc_vaapi` |
 | Windows 11 | Intel UHD 620 (8th generation; drivers of 2020 and 2022) | Option A and Option B | `qsv`, `d3d11va`, `dxva2`, `d3d12va` | `h264_qsv`, `hevc_qsv` |
 | Windows 11 | AMD Radeon (Ryzen 9 5900HX) | Option A and Option B | `d3d11va`, `dxva2`, `amf` | `h264_amf`, `h264_mf` |
 | Windows 11 | NVIDIA RTX 4090 (driver 621.24) in the same PC, both monitors on it, the Radeon beside it | Option A and Option B | `cuda`, `dxva2`, `d3d12va`, `d3d11va` (which costs more CPU on this card: [Windows](#windows)); on the Radeon `amf` and `d3d11va --gpu 1` | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `h264_mf`; `h264_amf` on the Radeon |

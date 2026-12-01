@@ -95,6 +95,15 @@ def test_setup_sets_threshold_logger_and_filters(root_handler, monkeypatch):
     assert [type(f).__name__ for f in h.filters] == ["AVNoiseFilter", "CredentialMaskFilter"]
     logsync.setup_av_logging()                                   # idempotent: filters are not stacked
     assert [type(f).__name__ for f in h.filters] == ["AVNoiseFilter", "CredentialMaskFilter"]
+    # PyOpenGL's "Failed to load library ( 'libOpenGL.so.0' )" before it loads libGL: at -l DEBUG only
+    loader = logging.getLogger(logsync.PYOPENGL_LOADER)
+    assert not loader.isEnabledFor(logging.INFO) and loader.isEnabledFor(logging.WARNING)
+    logging.getLogger().setLevel(logging.DEBUG)
+    logsync.setup_av_logging()
+    assert loader.isEnabledFor(logging.INFO)
+    logging.getLogger().setLevel(logging.INFO)
+    logsync.setup_av_logging()
+    assert not loader.isEnabledFor(logging.INFO)
     monkeypatch.setenv("NOVA_AV_LOG", "trace")                   # raw: FFmpeg's threshold, no noise rules
     logsync.setup_av_logging()
     assert av.logging.get_level() == av.logging.TRACE and logging.getLogger("libav").level == 1
