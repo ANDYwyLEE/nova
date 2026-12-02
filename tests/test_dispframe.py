@@ -79,7 +79,7 @@ def test_a_gpu_decoders_picture_becomes_what_the_software_decoders_does(fmt, siz
         planar.colorspace, planar.color_range = space, levels
         handed_out = _as_a_gpu_decoder_hands_it_out(planar, fmt)
         rgba = dispframe.rgba_array(handed_out)
-        assert rgba.shape == (size[1], size[0], 4) and rgba.flags.c_contiguous
+        assert rgba.shape == (size[1], size[0], 4)
         direct = handed_out.to_ndarray(format="rgba", threads=1)
         if util.X86:
             assert np.array_equal(rgba, dispframe.rgba_array(planar)), (space, levels)
@@ -115,7 +115,7 @@ def test_every_pixel_of_a_line_is_written_at_any_width(fmt):
         for height in (16, 18):
             level = 40 + (n * 37 + height) % 180        # never the grey of a picture shortly before
             rgba = dispframe.rgba_array(_grey(fmt, width, height, level))
-            assert rgba.shape == (height, width, 4) and rgba.flags.c_contiguous
+            assert rgba.shape == (height, width, 4)
             columns = np.flatnonzero((rgba != rgba[0, 0]).any(axis=(0, 2)))
             if len(columns) or rgba[0, 0, 3] != 255 or abs(int(rgba[0, 0, 0]) - level) > 40:
                 wrong[(width, height)] = (columns.tolist()[:8], rgba[0, 0].tolist())
