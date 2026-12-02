@@ -1,5 +1,6 @@
 """A decoded frame handed from VideoWorker to the GUI thread: the planes the OpenGL renderer uploads as
 they are, or an RGBA image for QPainter."""
+import av
 import numpy as np
 from PySide6.QtGui import QImage
 
@@ -14,19 +15,46 @@ from util import CONV_THREADS, X86
 # samples and the planar routine repeats each sample, so edges between two colours differ by a few levels of
 # 255 from before (under 1 % of the pixels by more than 8 in the most colourful picture tried).
 # Not on arm64: FFmpeg has a routine of its own for nv12 there (util.CONV_THREADS), and nothing was measured.
-# Not at a width that is no multiple of 8: the planar routine writes eight pixels at a time and leaves the
-# last ones of such a line unwritten where the line's memory ends with them (642 wide: two columns).
 THROUGH_PLANAR = ("nv12", "p010le") if X86 else ()
+
+# The planar routine writes a line eight pixels at a time (sixteen with AVX2): the width rounded up to eight
+# where the line of the RGBA picture has room for that, and rounded DOWN where it has not
+# (libswscale/x86/yuv2rgb.c, YUV2RGB_LOOP).  PyAV gives the RGBA picture lines that end with the width rounded up
+# to four pixels, so a width that is no multiple of 8 has no such room: on the machines here, all with AVX2, a
+# width 1 to 4 more than a multiple of 16 lost that many columns at its right edge (322, 642, 1281 wide; not
+# 426 or 1916, whose last pixels the sixteen-at-a-time loop writes past the count it was given).  Whatever the
+# memory held was shown there, and saved in a snapshot.  Every camera here is a multiple of 8 wide.
+# A picture of such a width is copied into one of the next multiple of 16 first, and the columns added are cut
+# off again: 0.4 ms more for 1080p, and the pixels are the ones the routine gives the same samples anyway.
+EIGHT_AT_A_TIME = ("yuv420p", "yuvj420p", "yuv422p", "yuvj422p", "yuva420p")
 
 
 def through_planar(frame):
-    return frame.format.name in THROUGH_PLANAR and frame.width % 8 == 0
+    return frame.format.name in THROUGH_PLANAR
+
+
+def _widened(frame, width):
+    """The picture in a frame `width` wide.  What lies right of the picture there is whatever lay beside it in
+    its own memory, or nothing that was written: those columns never reach a window."""
+    wide = av.VideoFrame(width, frame.height, frame.format.name)
+    for src, dst in zip(frame.planes, wide.planes):
+        n = min(src.line_size, dst.line_size)
+        np.frombuffer(dst, np.uint8).reshape(dst.height, dst.line_size)[:, :n] = \
+            np.frombuffer(src, np.uint8).reshape(src.height, src.line_size)[:, :n]
+    wide.colorspace, wide.color_range = frame.colorspace, frame.color_range
+    return wide
 
 
 def rgba_array(frame):
     """The decoded picture as an RGBA array, converted on the thread that asks (util.CONV_THREADS)."""
     if through_planar(frame):
         frame = frame.reformat(format="yuv420p", threads=CONV_THREADS)
+    w, h = frame.width, frame.height
+    if w % 8 and frame.format.name in EIGHT_AT_A_TIME:
+        wide = _widened(frame, (w + 15) & ~15).to_ndarray(format="rgba", threads=CONV_THREADS)
+        rgba = np.empty((h, w, 4), np.uint8)
+        rgba.reshape(h, w * 4)[:] = wide.reshape(h, -1)[:, :w * 4]      # line by line: a copy of [:, :w] goes pixel by pixel
+        return rgba
     return frame.to_ndarray(format="rgba", threads=CONV_THREADS)
 
 

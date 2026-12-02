@@ -65,7 +65,7 @@ def _as_a_gpu_decoder_hands_it_out(planar, fmt="nv12"):
 
 
 @pytest.mark.parametrize("fmt", ["nv12", "p010le"])
-@pytest.mark.parametrize("size", [(320, 240), (1280, 720), (328, 242)])
+@pytest.mark.parametrize("size", [(320, 240), (1280, 720), (328, 242), (322, 242)])
 def test_a_gpu_decoders_picture_becomes_what_the_software_decoders_does(fmt, size):
     """FFmpeg's scaler has a routine of its own from planar 4:2:0 to RGBA and, on x86, none from nv12 or p010le:
     1080p took it 6.0 ms where the planar picture takes 1.3 (an AMD Ryzen 5 3550H), and three windows without
@@ -79,32 +79,60 @@ def test_a_gpu_decoders_picture_becomes_what_the_software_decoders_does(fmt, siz
         planar.colorspace, planar.color_range = space, levels
         handed_out = _as_a_gpu_decoder_hands_it_out(planar, fmt)
         rgba = dispframe.rgba_array(handed_out)
-        assert rgba.shape == (size[1], size[0], 4)
+        assert rgba.shape == (size[1], size[0], 4) and rgba.flags.c_contiguous
         direct = handed_out.to_ndarray(format="rgba", threads=1)
         if util.X86:
-            assert np.array_equal(rgba, planar.to_ndarray(format="rgba", threads=1)), (space, levels)
+            assert np.array_equal(rgba, dispframe.rgba_array(planar)), (space, levels)
             assert not np.array_equal(rgba, direct), "this picture no longer tells the two ways apart"
         else:                           # arm64: FFmpeg's own routine for nv12, as before
             assert np.array_equal(rgba, direct)
 
 
-@pytest.mark.skipif(not util.X86, reason="the way through planar 4:2:0 is x86's")
-@pytest.mark.parametrize("width", [322, 642, 321, 854])
-def test_a_width_that_is_no_multiple_of_eight_goes_the_direct_way(width):
-    """The planar routine writes eight pixels at a time, and where the line's memory ends with the picture it
-    leaves the last ones unwritten: a plain grey picture 642 wide came out with two columns of whatever the
-    memory held (PyAV 19.0.2, FFmpeg 9.0.2; a software decoder's picture of such a width does so today).  The
-    general scaler writes every pixel, so a GPU decoder's picture keeps going through it at such a width."""
-    frame = av.VideoFrame(width, 240, "nv12")
-    for plane, value in zip(frame.planes, (200, 128)):
-        np.frombuffer(plane, np.uint8)[:] = value
-    assert not dispframe.through_planar(frame)
-    for _ in range(3):
-        held = np.full((240, width + 64, 4), 77, np.uint8)        # what the memory may hold the next time
-        del held
-        rgba = dispframe.rgba_array(frame)
-        assert (rgba == rgba[0, 0]).all(), f"columns {sorted(set(np.argwhere((rgba != rgba[0, 0]).any(axis=2))[:, 1].tolist()))} are not the picture's"
-        assert rgba[0, 0, 3] == 255 and abs(int(rgba[0, 0, 0]) - 214) <= 2
+def _grey(fmt, width, height, level):
+    frame = av.VideoFrame(width, height, fmt)
+    for i, plane in enumerate(frame.planes):
+        value = level if i == 0 else 128
+        if fmt == "p010le":
+            np.frombuffer(plane, np.uint16)[:] = value << 8
+        else:
+            np.frombuffer(plane, np.uint8)[:] = value
+    return frame
+
+
+@pytest.mark.parametrize("fmt", ["yuv420p", "yuvj420p", "yuvj422p", "nv12", "p010le"])
+def test_every_pixel_of_a_line_is_written_at_any_width(fmt):
+    """FFmpeg's planar routine on x86 writes a line eight pixels at a time (sixteen with AVX2), and rounds the
+    width DOWN where the RGBA line has no room for the width rounded up (libswscale/x86/yuv2rgb.c).  PyAV 19.0.2
+    gives that picture lines that end with the width rounded up to four pixels: on a CPU with AVX2 a width 1 to
+    4 more than a multiple of 16 came out with that many columns of whatever the memory held (a plain grey
+    picture 642 wide: two columns of the picture before it; found 2026-12-02).  The grey changes from one
+    picture to the next here, so a pixel that is not written shows: against the conversion as it was, 20 of
+    these widths fail on such a CPU."""
+    wrong = {}
+    for n, width in enumerate(list(range(2, 67)) + [322, 426, 641, 642, 643, 644, 645, 854, 1281, 1916]):
+        if fmt in ("nv12", "p010le") and width % 2:
+            continue                                    # a GPU's decoder hands out even widths
+        for height in (16, 18):
+            level = 40 + (n * 37 + height) % 180        # never the grey of a picture shortly before
+            rgba = dispframe.rgba_array(_grey(fmt, width, height, level))
+            assert rgba.shape == (height, width, 4) and rgba.flags.c_contiguous
+            columns = np.flatnonzero((rgba != rgba[0, 0]).any(axis=(0, 2)))
+            if len(columns) or rgba[0, 0, 3] != 255 or abs(int(rgba[0, 0, 0]) - level) > 40:
+                wrong[(width, height)] = (columns.tolist()[:8], rgba[0, 0].tolist())
+    assert not wrong
+
+
+@pytest.mark.parametrize("fmt", ["yuv420p", "yuvj420p", "yuvj422p"])
+@pytest.mark.parametrize("width", [321, 322, 323, 324, 325, 326, 327])
+def test_the_columns_added_for_the_planar_routine_change_nothing(fmt, width):
+    """A width that is no multiple of 8 is converted as part of a picture of the next multiple of 16.  The
+    pixels are the ones the same samples give at the left of a picture that wide."""
+    wide = _picture(fmt, 336, 240)
+    narrow = av.VideoFrame(width, 240, fmt)
+    for src, dst in zip(wide.planes, narrow.planes):
+        n = min(src.line_size, dst.line_size)
+        np.frombuffer(dst, np.uint8).reshape(dst.height, -1)[:, :n] = np.frombuffer(src, np.uint8).reshape(src.height, -1)[:, :n]
+    assert np.array_equal(dispframe.rgba_array(narrow), wide.to_ndarray(format="rgba", threads=1)[:, :width])
 
 
 def test_the_way_through_planar_is_for_x86():
