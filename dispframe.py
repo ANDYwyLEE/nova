@@ -26,6 +26,9 @@ THROUGH_PLANAR = ("nv12", "p010le") if X86 else ()
 # memory held was shown there, and saved in a snapshot.  Every camera here is a multiple of 8 wide.
 # A picture of such a width is copied into one of the next multiple of 16 first, and the columns added are cut
 # off again: 0.4 ms more for 1080p, and the pixels are the ones the routine gives the same samples anyway.
+# PyAV's master allocates that picture with FFmpeg's own alignment since its commit afa8b88c (2026-10-22, for its
+# issue 2431; built and tried: every width comes out whole): with a release that has it, 19.0.2 has not, this copy
+# is no longer needed.
 EIGHT_AT_A_TIME = ("yuv420p", "yuvj420p", "yuv422p", "yuvj422p", "yuva420p")
 
 
