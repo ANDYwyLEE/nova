@@ -14,8 +14,12 @@ from util import CONV_THREADS, X86
 # picture of the same samples gives.  The general scaler spreads the colours over the pixels between two
 # samples and the planar routine repeats each sample, so edges between two colours differ by a few levels of
 # 255 from before (under 1 % of the pixels by more than 8 in the most colourful picture tried).
-# Not on arm64: FFmpeg has a routine of its own for nv12 there (util.CONV_THREADS), and nothing was measured.
-THROUGH_PLANAR = ("nv12", "p010le") if X86 else ()
+# arm64 has a routine of its own for nv12 as it has for planar 4:2:0, and takes either only for a picture whose
+# width is a multiple of 16 and whose height is even (libswscale/aarch64/swscale_unscaled.c); for p010le it has
+# none.  On GitHub's ARM runners (a Neoverse N2, and an Apple M1 with the same picture of it; December 2026),
+# milliseconds for 1080p: nv12 0.97 directly, where planar takes 0.93, so that stays direct; nv12 1928 wide 5.9
+# through the general scaler and 1.6 through planar; p010le 7.1 against 4.6.
+THROUGH_PLANAR = ("nv12", "p010le")
 
 # The planar routine writes a line eight pixels at a time (sixteen with AVX2): the width rounded up to eight
 # where the line of the RGBA picture has room for that, and rounded DOWN where it has not
@@ -28,12 +32,19 @@ THROUGH_PLANAR = ("nv12", "p010le") if X86 else ()
 # off again: 0.4 ms more for 1080p, and the pixels are the ones the routine gives the same samples anyway.
 # PyAV's master allocates that picture with FFmpeg's own alignment since its commit afa8b88c (2026-10-22, for its
 # issue 2431; built and tried: every width comes out whole): with a release that has it, 19.0.2 has not, this copy
-# is no longer needed.
+# is no longer needed on x86.
+# On arm64 the copy is made for every width that is no multiple of 16, the only widths the routine is taken for
+# there.  What converts the others takes 2.1 ms for a picture 1928 wide (the routine, with the copy, 1.45), is up
+# to 3 levels of 255 off the routine's picture, and leaves the last column of an odd width unwritten.
 EIGHT_AT_A_TIME = ("yuv420p", "yuvj420p", "yuv422p", "yuvj422p", "yuva420p")
+WIDTH_STEP = 8 if X86 else 16
 
 
 def through_planar(frame):
-    return frame.format.name in THROUGH_PLANAR
+    """Is this picture taken apart into planes before it becomes RGBA?  Where FFmpeg has no routine of its own
+    for it: nv12 and p010le on x86; on arm64 p010le, and nv12 at a width its routine is not taken for."""
+    name = frame.format.name
+    return name in THROUGH_PLANAR and (X86 or name != "nv12" or frame.width % WIDTH_STEP != 0)
 
 
 def _widened(frame, width):
@@ -53,7 +64,7 @@ def rgba_array(frame):
     if through_planar(frame):
         frame = frame.reformat(format="yuv420p", threads=CONV_THREADS)
     w, h = frame.width, frame.height
-    if w % 8 and frame.format.name in EIGHT_AT_A_TIME:
+    if w % WIDTH_STEP and frame.format.name in EIGHT_AT_A_TIME:
         wide = _widened(frame, (w + 15) & ~15).to_ndarray(format="rgba", threads=CONV_THREADS)
         rgba = np.empty((h, w, 4), np.uint8)
         rgba.reshape(h, w * 4)[:] = wide.reshape(h, -1)[:, :w * 4]      # line by line: a copy of [:, :w] goes pixel by pixel

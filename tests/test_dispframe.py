@@ -72,19 +72,25 @@ def test_a_gpu_decoders_picture_becomes_what_the_software_decoders_does(fmt, siz
     --opengl took 59, 52 and 27 % of a core with --accel vaapi where software decoding took 32, 29 and 13.
     Through planar 4:2:0 the picture takes 1.8 ms and is the software decoder's to the last bit, with its colour
     space and range; the direct way is a few levels off at edges between colours, which this picture of noise
-    is full of."""
+    is full of.
+    arm64 has a routine for nv12 too and takes it, like the planar one, only at a width that is a multiple of 16;
+    for p010le it has none (GitHub's ARM runners, 1080p: nv12 0.97 ms directly; 1928 wide 5.9 ms directly and
+    1.6 through planar; p010le 7.1 against 4.6).  There the picture is the software decoder's at every width as
+    well: by the routine for nv12 where that is taken, through planar everywhere else."""
     from av.video.reformatter import Colorspace, ColorRange
+    general_scaler = util.X86 or fmt == "p010le" or size[0] % 16 != 0       # what the direct way would be
     for space, levels in ((Colorspace.ITU709, ColorRange.MPEG), (Colorspace.ITU601, ColorRange.JPEG)):
         planar = _picture("yuv420p", *size)
         planar.colorspace, planar.color_range = space, levels
         handed_out = _as_a_gpu_decoder_hands_it_out(planar, fmt)
+        assert dispframe.through_planar(handed_out) == general_scaler
         rgba = dispframe.rgba_array(handed_out)
         assert rgba.shape == (size[1], size[0], 4)
+        assert np.array_equal(rgba, dispframe.rgba_array(planar)), (space, levels)
         direct = handed_out.to_ndarray(format="rgba", threads=1)
-        if util.X86:
-            assert np.array_equal(rgba, dispframe.rgba_array(planar)), (space, levels)
+        if general_scaler:
             assert not np.array_equal(rgba, direct), "this picture no longer tells the two ways apart"
-        else:                           # arm64: FFmpeg's own routine for nv12, as before
+        else:
             assert np.array_equal(rgba, direct)
 
 
@@ -123,10 +129,13 @@ def test_every_pixel_of_a_line_is_written_at_any_width(fmt):
 
 
 @pytest.mark.parametrize("fmt", ["yuv420p", "yuvj420p", "yuvj422p"])
-@pytest.mark.parametrize("width", [321, 322, 323, 324, 325, 326, 327])
+@pytest.mark.parametrize("width", [321, 322, 323, 324, 325, 326, 327, 328])
 def test_the_columns_added_for_the_planar_routine_change_nothing(fmt, width):
     """A width that is no multiple of 8 is converted as part of a picture of the next multiple of 16.  The
-    pixels are the ones the same samples give at the left of a picture that wide."""
+    pixels are the ones the same samples give at the left of a picture that wide.
+    On arm64 that goes for every width that is no multiple of 16, 328 here: FFmpeg's routine is taken for no
+    other width there, and what converts the picture in its place gave 93 % of these pixels a value up to 3
+    levels off, in twice the time."""
     wide = _picture(fmt, 336, 240)
     narrow = av.VideoFrame(width, 240, fmt)
     for src, dst in zip(wide.planes, narrow.planes):
@@ -135,9 +144,14 @@ def test_the_columns_added_for_the_planar_routine_change_nothing(fmt, width):
     assert np.array_equal(dispframe.rgba_array(narrow), wide.to_ndarray(format="rgba", threads=1)[:, :width])
 
 
-def test_the_way_through_planar_is_for_x86():
+def test_which_pictures_go_through_planar():
+    """Those FFmpeg has no routine of its own for on this machine: nv12 and p010le on x86; on arm64 p010le, and
+    nv12 at a width its routine is not taken for."""
     import platform
     assert util.X86 == (platform.machine().lower() in ("x86_64", "amd64", "i386", "i686", "x86"))
-    assert dispframe.THROUGH_PLANAR == (("nv12", "p010le") if util.X86 else ())
+    assert dispframe.WIDTH_STEP == (8 if util.X86 else 16)
+    for fmt, width, through in (("nv12", 1920, util.X86), ("nv12", 1928, True), ("nv12", 642, True),
+                                ("p010le", 1920, True), ("p010le", 1928, True)):
+        assert dispframe.through_planar(av.VideoFrame(width, 16, fmt)) == through, (fmt, width)
     for fmt in ("yuv420p", "yuvj420p", "yuvj422p", "yuv444p"):          # these have their routines, or lose by it
-        assert fmt not in dispframe.THROUGH_PLANAR
+        assert not dispframe.through_planar(av.VideoFrame(1928, 16, fmt)), fmt
