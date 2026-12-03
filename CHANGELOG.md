@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-03 — The Raspberry Pi 5 on the conversion: a copy that cost as much as the routine
+
+The Pi 5 was switched on later the same evening. It says what the runners and the MacBook say (the two entries below) about nv12 and p010le, and the opposite about the third thing that changed with them.
+
+- **What the Pi 5 measured**, in milliseconds of CPU for a picture (Cortex-A76 at 2.4 GHz; PyAV on the FFmpeg built on the board for its HEVC decoder, and the wheel from PyPI gives the same numbers):
+
+  | picture | on 2026-12-02 | this morning's change | now |
+  | --- | --- | --- | --- |
+  | nv12 1920x1080 | 2.1 ms | 2.1 ms | 2.1 ms |
+  | nv12 1928x1080 | 10.9 | 5.6 | 3.5 |
+  | nv12 642x360 | 1.18 | 0.54 | 0.31 |
+  | p010le 1920x1080 | 12.0 | 7.5 | 7.5 |
+  | p010le 1928x1080 | 12.0 | 10.4 | 8.2 |
+  | planar 1928x1080 | 3.9 | **4.8** | 2.7 |
+  | planar 1080x1920 | 3.8 | **4.9** | 2.5 |
+  | planar 2568x1440 | 6.9 | **8.8** | 5.0 |
+
+  A planar picture whose width is no multiple of 16 had become slower there, where the Neoverse N2 had it faster (2.08 → 1.46) and the Apple M6 too (0.93 → 0.38).
+- **Why**: such a picture is converted inside one of the next multiple of 16, the only widths FFmpeg's arm64 routine is taken for, and its RGBA lines were then cut to the picture's width: a copy of the whole picture. On the Pi 5 the routine takes 2.1 ms at that size, the copy into the wider picture 0.5 and the copy that cuts the lines 1.9, as much as the conversion. The runner's and the Mac's memory hide that copy; a small board's does not.
+- **Now** (0f11448) the lines are handed to the window as they were converted, with the picture's width beside them (`dispframe.rgba_lines`): the window's image and the upload to a texture take lines longer than the picture, as the planes of a decoder's picture have always come. The third column above. On the other machines, for the way a window takes: the M6 0.37 → 0.28 ms for a planar picture 1928 wide, 0.49 → 0.37 for nv12; the development machine, where only a width that is no multiple of 8 goes this way, 0.74 → 0.47 for planar 1922x1080 and 0.87 → 0.58 for nv12. A picture of a width the routine is taken for is converted as before, on every machine.
+- **The picture** is the same to the last bit, shown and in a snapshot. Tested: the image a window is given and a snapshot of it hold the picture's pixels; QPainter paints it as the picture; an OpenGL window draws it as it draws the picture in lines of its own length, from memory and through a pixel buffer, into a new texture and into one that is there (Mesa at OpenGL 2.1, 3.0 and 3.1 in the tests; an RTX 4090, the M6's GPU and the Pi 5's V3D by hand). The tests pass on the development machine (720 passed, 7 skipped), the MacBook (700, 27) and the Pi 5 (711, 16).
+- **Who has such a picture**, as the entry of this morning says: a camera turned on its side, a stream 854 or 1366 wide, and only in a window without `--opengl` or in a snapshot. With `--opengl`, which is how a Pi should show its cameras, nothing is converted on the CPU.
+
 ## 2026-12-03 — The MacBook Pro M6 again: macOS 27.2.1, the conversion's numbers, a warning that was none
 
 The MacBook was switched on in the evening, updated from macOS 27.0 to 27.2.1 and on mains power.
@@ -19,12 +42,14 @@ The MacBook was switched on in the evening, updated from macOS 27.0 to 27.2.1 an
   | p010le 2560x1440 | 4.24 | 2.26 |
 
   Every picture is now the one the software decoder's picture of the same samples becomes, at every size tried; before, the ones in the table that got faster were not. Nothing in Nova changed for it. A window without `--opengl` and with `--accel videotoolbox`, which is where these conversions happen, played a 25 fps HEVC and a 10 fps H.264 camera (nv12, 1920x1080: the direct way).
-- **Not measured: what a window costs on mains power.** The numbers of 2026-11-30 were taken on the battery, with the efficiency cores at 1 GHz. This evening macOS was busy with work of its own for hours: after the update an iCloud account was connected to the Mac, and it synchronised and analysed what came (`photolibraryd`, `mediaanalysisd`, `spotlightknowledged`, `ANECompilerService` by turns, two to six cores of work; those cores at their full 2.9 GHz when looked at). Later the screen was locked as well. A number taken in that state would say nothing about mains power. Still to be taken, with the Mac quiet and its screen open.
+- **On mains power the numbers are the battery's.** With the Mac quiet and its screen open, in percent of one core: a window with `--opengl` and `--accel videotoolbox` 10.8 for the 25 fps HEVC camera and 4.9 for a 10 fps H.264 one (on the battery on 2026-12-01: 10.9 and 4.8), with software decoding 19.5 and 8.3 (19.0 and 7.8); recording without a window through VideoToolbox 3.8 and 2.4 (4.4 and 2.3), `-e copy` 0.6 and 0.9. Pictures that go to the GPU through a pixel buffer still take the window's process from 20.9 % to 12.8 (the 17 fps camera; 19.5 to 11 on the battery). macOS runs a load this light on the efficiency cores at about 1 GHz on mains power as on the battery (1.0 to 1.2 GHz through these runs), so the numbers of 2026-11-30 and 2026-12-01 stand for both.
+- **A window without `--opengl`**, new on this machine: 27.8 and 11.2 % with VideoToolbox, 33.0 and 12.7 % with software decoding, two and a half times what the window with `--opengl` takes.
+- **What a number on this Mac needs is a Mac that does nothing else**, and this evening it did not for hours: after the update an iCloud account was connected to it, and macOS synchronised and analysed what came (`photolibraryd`, `mediaanalysisd`, `spotlightknowledged`, `ANECompilerService` by turns, two to six cores of work), which takes the efficiency cores to their full 2.9 GHz. Numbers taken then were off by up to a third, in either direction: the window without `--opengl` and with software decoding read 20.8 % once, a recording through VideoToolbox 4.8 %. That work pauses while someone uses the Mac and starts again five and a half minutes after the last key; `caffeinate -u`, which tells macOS that someone is there, gave the same pause over ssh, and the numbers above were taken in it.
 - **A warning that was none** (b63e0c9): `deprecated pixel format used, make sure you did set range correctly` stood in the log of the HEVC camera's window, once after each start. FFmpeg's scaler says it when it is set up for a picture in the old full-range format (yuvj420p), which is what a camera that sends full range decodes to on the CPU; it is the name of the format that is deprecated, and the range is taken from it. Any machine has it for such a camera where the scaler converts its pictures: in a window without `--opengl`, in a snapshot, in a recording whose encoder takes another format. It is a line for `-l DEBUG` now; the test takes it from the scaler itself.
 
 ## 2026-12-03 — arm64: the pictures FFmpeg's own routine is not taken for
 
-The entry below left arm64 unmeasured. Measured now on GitHub's ARM runners, a Neoverse N2 under Linux and an Apple M1 under macOS, with the wheels of PyAV 19.0.2; the Raspberry Pi 5 and the MacBook Pro M6 were switched off. (The MacBook was on that evening and says the same: the entry above. The Pi's numbers are still to be taken.)
+The entry below left arm64 unmeasured. Measured now on GitHub's ARM runners, a Neoverse N2 under Linux and an Apple M1 under macOS, with the wheels of PyAV 19.0.2; the Raspberry Pi 5 and the MacBook Pro M6 were switched off. (Both were on that evening. The MacBook says the same; the Pi does for nv12 and p010le and not for planar pictures, and that changed the code once more: the two entries above.)
 
 - **What was found**: arm64 has a routine to RGBA for nv12 as it has for planar 4:2:0, and FFmpeg takes either only for a picture whose width is a multiple of 16 and whose height is even (`libswscale/aarch64/swscale_unscaled.c`); for p010le it has none. In milliseconds of CPU for a picture on the Neoverse N2: nv12 0.96 at 1920x1080, where planar takes 0.94, and 5.7 at 1928x1080, where planar takes 2.1; p010le 6.8 at either width.
 - **Now** (`dispframe.rgba_array`), on arm64: nv12 at a width that is a multiple of 16 is converted directly, as it was; nv12 at any other width, and p010le at every width, go through planar 4:2:0 as on x86; a planar picture whose width is no multiple of 16 is converted inside one of the next multiple of 16 (so far only a width that is no multiple of 8 was). Before and now on the Neoverse N2:
