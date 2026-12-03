@@ -28,14 +28,16 @@ THROUGH_PLANAR = ("nv12", "p010le")
 # width 1 to 4 more than a multiple of 16 lost that many columns at its right edge (322, 642, 1281 wide; not
 # 426 or 1916, whose last pixels the sixteen-at-a-time loop writes past the count it was given).  Whatever the
 # memory held was shown there, and saved in a snapshot.  Every camera here is a multiple of 8 wide.
-# A picture of such a width is copied into one of the next multiple of 16 first, and the columns added are cut
-# off again: 0.4 ms more for 1080p, and the pixels are the ones the routine gives the same samples anyway.
+# A picture of such a width is copied into one of the next multiple of 16 first: 0.1 ms more for 1080p on the
+# development machine, and the pixels are the ones the routine gives the same samples anyway.  The columns
+# added stay at the ends of its lines and are not shown (rgba_lines).
 # PyAV's master allocates that picture with FFmpeg's own alignment since its commit afa8b88c (2026-10-22, for its
 # issue 2431; built and tried: every width comes out whole): with a release that has it, 19.0.2 has not, this copy
 # is no longer needed on x86.
 # On arm64 the copy is made for every width that is no multiple of 16, the only widths the routine is taken for
-# there.  What converts the others takes 2.1 ms for a picture 1928 wide (the routine, with the copy, 1.45), is up
-# to 3 levels of 255 off the routine's picture, and leaves the last column of an odd width unwritten.
+# there.  What converts the others takes 3.9 ms for a picture 1928 wide on a Raspberry Pi 5 (the routine, with
+# the copy, 2.7) and 0.93 on an Apple M6 (0.28), is up to 3 levels of 255 off the routine's picture, and leaves
+# the last column of an odd width unwritten.
 EIGHT_AT_A_TIME = ("yuv420p", "yuvj420p", "yuv422p", "yuvj422p", "yuva420p")
 WIDTH_STEP = 8 if X86 else 16
 
@@ -59,17 +61,31 @@ def _widened(frame, width):
     return wide
 
 
-def rgba_array(frame):
-    """The decoded picture as an RGBA array, converted on the thread that asks (util.CONV_THREADS)."""
+def rgba_lines(frame):
+    """The decoded picture as lines of RGBA, converted on the thread that asks (util.CONV_THREADS): an array
+    (height, W, 4) and the picture's width.  W is that width, or the next multiple of 16 for a picture that was
+    converted inside one that wide: its lines are handed on as they are, the added columns at their ends, to
+    what can take lines longer than the picture (a QImage, an upload to a texture).
+    Cutting them off is a copy of the whole picture, and on a small board it cost as much as the conversion: of
+    the 4.8 ms a 1928x1080 picture took on a Raspberry Pi 5, 2.1 were the routine and 1.9 that copy, which made
+    the way inside a wider picture slower there than the one it had replaced (3.9 ms; December 2026)."""
     if through_planar(frame):
         frame = frame.reformat(format="yuv420p", threads=CONV_THREADS)
-    w, h = frame.width, frame.height
+    w = frame.width
     if w % WIDTH_STEP and frame.format.name in EIGHT_AT_A_TIME:
-        wide = _widened(frame, (w + 15) & ~15).to_ndarray(format="rgba", threads=CONV_THREADS)
-        rgba = np.empty((h, w, 4), np.uint8)
-        rgba.reshape(h, w * 4)[:] = wide.reshape(h, -1)[:, :w * 4]      # line by line: a copy of [:, :w] goes pixel by pixel
-        return rgba
-    return frame.to_ndarray(format="rgba", threads=CONV_THREADS)
+        frame = _widened(frame, (w + 15) & ~15)
+    return frame.to_ndarray(format="rgba", threads=CONV_THREADS), w
+
+
+def rgba_array(frame):
+    """The decoded picture as an RGBA array of its own size (height, width, 4)."""
+    lines, w = rgba_lines(frame)
+    if lines.shape[1] == w:
+        return lines
+    h = lines.shape[0]
+    rgba = np.empty((h, w, 4), np.uint8)
+    rgba.reshape(h, w * 4)[:] = lines.reshape(h, -1)[:, :w * 4]         # line by line: a copy of [:, :w] goes pixel by pixel
+    return rgba
 
 
 # Formats the OpenGL renderer can upload directly (no CPU colour conversion).
@@ -99,16 +115,19 @@ class DisplayFrame:
         if self.kind == "rgba":
             return self.qimg
         if self._cached_qimg is None:
-            rgba = np.ascontiguousarray(rgba_array(self.frame))
-            h, w = rgba.shape[:2]
-            self._cached_qimg = QImage(rgba.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+            lines, w = rgba_lines(self.frame)
+            lines = np.ascontiguousarray(lines)
+            h, line = lines.shape[:2]
+            self._cached_qimg = QImage(lines.data, w, h, line * 4, QImage.Format_RGBA8888).copy()
         return self._cached_qimg
 
     @staticmethod
-    def from_rgba_array(rgba: np.ndarray) -> "DisplayFrame":
+    def from_rgba_array(rgba: np.ndarray, width=None) -> "DisplayFrame":
+        """`width`: the picture's, where the array's lines are longer than the picture (rgba_lines)."""
         rgba = np.ascontiguousarray(rgba)
-        h, w = rgba.shape[:2]
-        qimg = QImage(rgba.data, w, h, w * 4, QImage.Format_RGBA8888)
+        h, line = rgba.shape[:2]
+        w = line if width is None else width
+        qimg = QImage(rgba.data, w, h, line * 4, QImage.Format_RGBA8888)
         # No .copy(): the ndarray is kept alive in `buf` for as long as the QImage lives.
         return DisplayFrame("rgba", w, h, qimg=qimg, buf=rgba)
 

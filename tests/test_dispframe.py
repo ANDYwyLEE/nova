@@ -144,6 +144,36 @@ def test_the_columns_added_for_the_planar_routine_change_nothing(fmt, width):
     assert np.array_equal(dispframe.rgba_array(narrow), wide.to_ndarray(format="rgba", threads=1)[:, :width])
 
 
+def _pixels(qimg):
+    """The RGBA bytes of a QImage, whatever the length of its lines."""
+    w, h = qimg.width(), qimg.height()
+    return np.frombuffer(qimg.constBits(), np.uint8).reshape(h, qimg.bytesPerLine())[:, :w * 4].reshape(h, w, 4)
+
+
+@pytest.mark.parametrize("fmt", ["yuv420p", "yuvj420p", "nv12", "p010le"])
+@pytest.mark.parametrize("width", [320, 322, 328, 642])
+def test_a_window_gets_the_lines_as_they_were_converted(fmt, width):
+    """A picture converted inside a wider one was cut to its own width before it went to the window: a copy of
+    the whole picture, 1.9 ms of the 4.8 a 1928x1080 picture took on a Raspberry Pi 5, where the conversion
+    itself took 2.1.  The window's image and a texture take lines longer than the picture, so they get the
+    lines as they are; what is shown, and what a snapshot saves, are the pixels of the picture cut to its
+    width."""
+    frame = _picture(fmt, width, 240)
+    exact = dispframe.rgba_array(frame)
+    assert exact.shape == (240, width, 4)
+    lines, w = dispframe.rgba_lines(frame)
+    longer = width % dispframe.WIDTH_STEP != 0
+    assert w == width and lines.shape == (240, (width + 15) & ~15 if longer else width, 4)
+    shown = dispframe.DisplayFrame.from_rgba_array(lines, w)             # as the camera's thread hands it over
+    assert (shown.width, shown.height, shown.qimg.width(), shown.qimg.height()) == (width, 240, width, 240)
+    assert shown.qimg.bytesPerLine() == lines.shape[1] * 4
+    assert np.array_equal(_pixels(shown.qimg), exact)
+    saved = shown.to_qimage().copy()                                     # as a snapshot takes it
+    assert saved.bytesPerLine() == width * 4 and np.array_equal(_pixels(saved), exact)
+    kept = dispframe.DisplayFrame.from_av_frame(frame).to_qimage()       # a snapshot in a window with --opengl
+    assert kept.bytesPerLine() == width * 4 and np.array_equal(_pixels(kept), exact)
+
+
 def test_which_pictures_go_through_planar():
     """Those FFmpeg has no routine of its own for on this machine: nv12 and p010le on x86; on arm64 p010le, and
     nv12 at a width its routine is not taken for."""

@@ -3,7 +3,9 @@ given pictures of one colour, as yuv420p and as nv12, and says what colour its f
 
     python tests/gl_pixels.py  ->  lines "FORMAT R G B",
                                    "buffer same" (a picture with a pattern, uploaded through a pixel buffer, is
-                                   drawn as the one uploaded from memory; "buffer skipped" on OpenGL 2.x) and
+                                   drawn as the one uploaded from memory; "buffer skipped" on OpenGL 2.x),
+                                   "lines same" (an RGBA picture in lines longer than itself is drawn as the
+                                   one in lines of its own length) and
                                    "GL VERSION legacy=BOOL vaos=BOOL mipmaps=BOOL alpha=BITS swap=INTERVAL unpack=BOOL"
 
 GL_PIXELS_NO_VAO=1: as on a driver whose OpenGL 2.x has no vertex array objects.
@@ -99,8 +101,13 @@ def pattern(kind, seed):
     img = rng.integers(0, 255, (180, 300, 3), dtype=np.uint8)
     img[:, :, 0] = np.linspace(0, 255, 300, dtype=np.uint8)[None, :]
     img[:, :, 1] = np.linspace(0, 255, 180, dtype=np.uint8)[:, None]
-    if kind == "rgba":
-        return DisplayFrame.from_rgba_array(np.dstack([img, np.full((180, 300), 255, np.uint8)]))
+    if kind in ("rgba", "rgba lines"):
+        rgba = np.dstack([img, np.full((180, 300), 255, np.uint8)])
+        if kind == "rgba":
+            return DisplayFrame.from_rgba_array(rgba)
+        lines = rng.integers(0, 255, (180, 320, 4), dtype=np.uint8)     # what lies past the picture is not the picture's
+        lines[:, :300] = rgba
+        return DisplayFrame.from_rgba_array(lines, 300)
     frame = av.VideoFrame.from_ndarray(img, format="rgb24").reformat(format=kind, dst_colorspace="ITU601", dst_color_range="MPEG")
     return DisplayFrame.from_av_frame(frame)
 
@@ -121,6 +128,22 @@ else:
             differ.append(kind + (" (nothing but one colour)" if plain else ""))
     w.unpack = was
     print("buffer", "same" if not differ else "differs: " + ", ".join(differ), flush=True)
+# a picture converted inside a wider one comes in the lines it was converted in (dispframe.rgba_lines): what
+# lies past its width in them is not drawn, whether the texture is allocated with such a picture or filled with it
+was, differ = w.unpack, []
+for through_buffer in ((False,) if w.legacy else (False, True)):
+    w.unpack = through_buffer
+    drawn(pattern("rgba", 1))
+    exact = drawn(pattern("rgba", 2))
+    for allocated_with_it in (True, False):
+        if allocated_with_it:
+            w.texture_cache.pop(w.video_texture, None)
+        else:
+            drawn(pattern("rgba lines", 1))
+        if drawn(pattern("rgba lines", 2)) != exact:
+            differ.append(("through a buffer" if through_buffer else "from memory") + (", a new texture" if allocated_with_it else ""))
+w.unpack = was
+print("lines", "same" if not differ else "differ: " + "; ".join(differ), flush=True)
 print("GL", ".".join(map(str, w.format().version())), f"legacy={w.legacy} vaos={w.vaos} mipmaps={w.mipmaps} "
       f"alpha={w.requestedFormat().alphaBufferSize()} swap={w.requestedFormat().swapInterval()} unpack={w.unpack}", flush=True)
 w.is_running = False

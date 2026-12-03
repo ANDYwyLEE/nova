@@ -70,3 +70,31 @@ def test_overlay_text_shrinks_until_it_fits():
     br = _fit_font(p, MONO, 14, 5, 3000, 1000, Qt.AlignCenter | Qt.TextWordWrap, "Connecting...")
     assert p.font().pointSize() == 14                    # what fits keeps the size asked for
     p.end()
+
+
+def test_a_picture_in_lines_longer_than_itself_is_painted_as_the_picture():
+    """A picture converted inside a wider one comes in the lines it was converted in (dispframe.rgba_lines).  A
+    window without --opengl paints its image with QPainter: what lies past the picture's width in those lines
+    is not painted, and no line of the picture begins where the one before it ended."""
+    app = QGuiApplication.instance() or QGuiApplication([])
+    import numpy as np
+    from PySide6.QtGui import QPainter
+    from dispframe import DisplayFrame
+    from view import Nova
+    rng = np.random.default_rng(5)
+    exact = rng.integers(0, 255, (180, 300, 4), dtype=np.uint8)
+    exact[..., 3] = 255
+    lines = rng.integers(0, 255, (180, 320, 4), dtype=np.uint8)
+    lines[:, :300] = exact
+    painted = []
+    for df in (DisplayFrame.from_rgba_array(exact), DisplayFrame.from_rgba_array(lines, 300)):
+        stub = SimpleNamespace(is_running=True, curr_df=df, _widget_wh=lambda: (300, 180), _pic_ratio=lambda: 300 / 180,
+                               zoomer=SimpleNamespace(is_zoom=lambda: False), _draw_osd=lambda p: None)
+        img = QImage(300, 180, QImage.Format_RGBA8888)
+        img.fill(0)
+        p = QPainter(img)
+        Nova._render(stub, p)
+        p.end()
+        painted.append(np.frombuffer(img.constBits(), np.uint8).reshape(180, img.bytesPerLine())[:, :1200].reshape(180, 300, 4).copy())
+    assert np.array_equal(painted[0], exact)
+    assert np.array_equal(painted[1], exact)

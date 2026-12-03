@@ -27,7 +27,7 @@ from util import (LINUX, MAC, WSL, mask_url, display_url, vaapi_node, short_err 
                   nvidia_driver_missing, answers_for, process_gone)
 from codec_names import get_friendly_codec_name
 from ffparser import FFmpegParser, for_codec
-from dispframe import DisplayFrame, GL_DIRECT_FORMATS, rgba_array
+from dispframe import DisplayFrame, GL_DIRECT_FORMATS, rgba_lines
 from campacket import CamStream, CamPacket, FRAME, PACKET
 
 import av
@@ -1608,7 +1608,7 @@ class VideoWorker(QThread):
                             self.frame_q.append(DisplayFrame.from_av_frame(frame))
                         else:
                             t_conv = time.monotonic()
-                            self.frame_q.append(DisplayFrame.from_rgba_array(rgba_array(frame)))
+                            self.frame_q.append(DisplayFrame.from_rgba_array(*rgba_lines(frame)))
                             converting += time.monotonic() - t_conv
                         self.img_sig.emit()
 
