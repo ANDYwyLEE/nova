@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-12-03 — arm64: the pictures FFmpeg's own routine is not taken for
+
+The entry below left arm64 unmeasured. Measured now on GitHub's ARM runners, a Neoverse N2 under Linux and an Apple M1 under macOS, with the wheels of PyAV 19.0.2; the Raspberry Pi 5 and the MacBook Pro M6 were switched off, their numbers are still to be taken.
+
+- **What was found**: arm64 has a routine to RGBA for nv12 as it has for planar 4:2:0, and FFmpeg takes either only for a picture whose width is a multiple of 16 and whose height is even (`libswscale/aarch64/swscale_unscaled.c`); for p010le it has none. In milliseconds of CPU for a picture on the Neoverse N2: nv12 0.96 at 1920x1080, where planar takes 0.94, and 5.7 at 1928x1080, where planar takes 2.1; p010le 6.8 at either width.
+- **Now** (`dispframe.rgba_array`), on arm64: nv12 at a width that is a multiple of 16 is converted directly, as it was; nv12 at any other width, and p010le at every width, go through planar 4:2:0 as on x86; a planar picture whose width is no multiple of 16 is converted inside one of the next multiple of 16 (so far only a width that is no multiple of 8 was). Before and now on the Neoverse N2:
+
+  | picture | before | now |
+  | --- | --- | --- |
+  | nv12 1920x1080 | 0.96 ms | 0.96 ms |
+  | nv12 1928x1080 | 5.73 | 1.61 |
+  | nv12 1080x1920 | 5.77 | 1.64 |
+  | nv12 642x360 | 0.67 | 0.25 |
+  | planar 1928x1080 | 2.08 | 1.46 |
+  | planar 1080x1920 | 2.12 | 1.48 |
+  | p010le 1920x1080 | 6.79 | 4.48 |
+  | p010le 2560x1440 | 12.61 | 8.17 |
+
+  On the Apple M1, a shared virtual machine whose numbers move by a third from one run to the next: nv12 1928x1080 4.0 → 1.0, planar 1928x1080 1.7 → 0.8, p010le 1920x1080 4.3 → 2.3.
+- **The picture** is at every width what the software decoder's picture of the same samples becomes, to the last bit, as on x86. Before, an nv12 or p010le picture the routine was not taken for had the general scaler's colours (a few levels of 255 off at edges between two colours), and a planar picture whose width is a multiple of 8 and not of 16 was up to 3 levels off the routine's at nine pixels of ten.
+- **Who has such a picture**: a camera 1080 wide (turned on its side), a stream 854 or 1366 wide, a 10-bit camera decoded by VideoToolbox. The usual widths (640, 704, 1280, 1920, 2560, 2592, 3840) are multiples of 16 and convert as before; so does every picture on x86. A 10-bit picture is converted on the CPU with `--opengl` as well.
+- **Tests**: against the conversion as it was, six of the tests that compare pictures fail on both ARM runners and none on x86; the whole suite passes on the development machine (703 passed, 7 skipped).
+- **Measured and left as it is**: a software decoder's 10-bit picture (yuv420p10le) takes 6.6 ms directly and 2.4 through planar on the Neoverse N2 (on x86 it would gain a quarter to a half); a picture with an odd height, which no camera sends, takes 5.7 ms where 1080 rows take 0.94.
+
 ## 2026-12-02 — A window without `--opengl` no longer pays twice for a GPU's decoder
 
 Found on the AMD mini PC of the entry below: three windows without `--opengl` took 60, 53 and 27 % of a core with `--accel vaapi`, and 32, 29 and 13 % when the CPU decoded.
