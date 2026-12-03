@@ -1,8 +1,30 @@
 # Changelog
 
+## 2026-12-03 — The MacBook Pro M6 again: macOS 27.2.1, the conversion's numbers, a warning that was none
+
+The MacBook was switched on in the evening, updated from macOS 27.0 to 27.2.1 and on mains power.
+
+- **macOS 27.2.1**: the tests pass there as they did (683 passed, 27 skipped, with `NOVA_TEST_MAC=1`), and camera windows started over ssh play: the cameras were reached at the first try, so what macOS remembers about Python and the local network came through the update.
+- **The conversion to RGBA on a real arm64 machine** (the entry below measured it on GitHub's runners): the same picture of it, in a quarter to a half of the Neoverse N2's time. In milliseconds of CPU for a picture, the conversion as it was on 2026-12-02 and as it is:
+
+  | picture | before | now |
+  | --- | --- | --- |
+  | nv12 1920x1080 | 0.25 ms | 0.25 ms |
+  | nv12 1928x1080 | 2.22 | 0.47 |
+  | nv12 1080x1920 | 2.21 | 0.44 |
+  | nv12 642x360 | 0.25 | 0.07 |
+  | planar 1928x1080 | 0.93 | 0.38 |
+  | planar 1080x1920 | 0.93 | 0.39 |
+  | p010le 1920x1080 | 2.39 | 1.27 |
+  | p010le 2560x1440 | 4.24 | 2.26 |
+
+  Every picture is now the one the software decoder's picture of the same samples becomes, at every size tried; before, the ones in the table that got faster were not. Nothing in Nova changed for it. A window without `--opengl` and with `--accel videotoolbox`, which is where these conversions happen, played a 25 fps HEVC and a 10 fps H.264 camera (nv12, 1920x1080: the direct way).
+- **Not measured: what a window costs on mains power.** The numbers of 2026-11-30 were taken on the battery, with the efficiency cores at 1 GHz. This evening macOS was busy with its update's own work for an hour and more (those cores at their full 2.9 GHz when looked at) and later the screen was locked, so a number taken now would say nothing about mains power. Still to be taken, with the Mac quiet and its screen open.
+- **A warning that was none** (b63e0c9): `deprecated pixel format used, make sure you did set range correctly` stood in the log of the HEVC camera's window, once after each start. FFmpeg's scaler says it when it is set up for a picture in the old full-range format (yuvj420p), which is what a camera that sends full range decodes to on the CPU; it is the name of the format that is deprecated, and the range is taken from it. Any machine has it for such a camera where the scaler converts its pictures: in a window without `--opengl`, in a snapshot, in a recording whose encoder takes another format. It is a line for `-l DEBUG` now; the test takes it from the scaler itself.
+
 ## 2026-12-03 — arm64: the pictures FFmpeg's own routine is not taken for
 
-The entry below left arm64 unmeasured. Measured now on GitHub's ARM runners, a Neoverse N2 under Linux and an Apple M1 under macOS, with the wheels of PyAV 19.0.2; the Raspberry Pi 5 and the MacBook Pro M6 were switched off, their numbers are still to be taken.
+The entry below left arm64 unmeasured. Measured now on GitHub's ARM runners, a Neoverse N2 under Linux and an Apple M1 under macOS, with the wheels of PyAV 19.0.2; the Raspberry Pi 5 and the MacBook Pro M6 were switched off. (The MacBook was on that evening and says the same: the entry above. The Pi's numbers are still to be taken.)
 
 - **What was found**: arm64 has a routine to RGBA for nv12 as it has for planar 4:2:0, and FFmpeg takes either only for a picture whose width is a multiple of 16 and whose height is even (`libswscale/aarch64/swscale_unscaled.c`); for p010le it has none. In milliseconds of CPU for a picture on the Neoverse N2: nv12 0.96 at 1920x1080, where planar takes 0.94, and 5.7 at 1928x1080, where planar takes 2.1; p010le 6.8 at either width.
 - **Now** (`dispframe.rgba_array`), on arm64: nv12 at a width that is a multiple of 16 is converted directly, as it was; nv12 at any other width, and p010le at every width, go through planar 4:2:0 as on x86; a planar picture whose width is no multiple of 16 is converted inside one of the next multiple of 16 (so far only a width that is no multiple of 8 was). Before and now on the Neoverse N2:

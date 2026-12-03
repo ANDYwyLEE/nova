@@ -251,7 +251,7 @@ python nova.py --opengl --accel videotoolbox -i rtsp://...
 cp cameras.example.ini cameras.ini && chmod 600 cameras.ini && ./nova start   # ./nova -h lists the commands
 ```
 
-Checked with exactly these commands on an Intel iMac (2019, macOS 15.7, MacPorts; 2026-11-10, the tests and a camera in a window again on 2026-11-20, macOS 15.8.3) and on a MacBook Pro with an Apple M6 (macOS 27.0, MacPorts 2.12.7; 2026-11-30), a machine that had neither Xcode's tools nor MacPorts before: from `git clone` to the last package took 18 seconds there, `nova doctor` and the tests pass, and its cameras decode and record through VideoToolbox. GitHub's Apple Silicon runner has the tests every week.
+Checked with exactly these commands on an Intel iMac (2019, macOS 15.7, MacPorts; 2026-11-10, the tests and a camera in a window again on 2026-11-20, macOS 15.8.3) and on a MacBook Pro with an Apple M6 (macOS 27.0, MacPorts 2.12.7; 2026-11-30, the tests and cameras in windows again on 2026-12-03, macOS 27.2.1), a machine that had neither Xcode's tools nor MacPorts before: from `git clone` to the last package took 18 seconds there, `nova doctor` and the tests pass, and its cameras decode and record through VideoToolbox. GitHub's Apple Silicon runner has the tests every week.
 
 What VideoToolbox accelerates is decided by the Mac, not by the wheel: H.264 on every supported Mac, HEVC decode/encode on Apple Silicon and on Intel Macs from 2016 (6th-generation Core) on. On an older Intel Mac one direction may fall back to software while the other is accelerated; the log lines `HW decoder:` / `software decoder` and `[AVWriter]` show which.
 
