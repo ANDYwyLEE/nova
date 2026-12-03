@@ -135,6 +135,11 @@ AV_NOISE = (
     # VideoToolbox, at every recording start of a camera that names no colour range: limited (MPEG) range is
     # what such a picture is (videotoolboxenc.c; AV_LOG_WARNING). A camera that names one is passed on.
     ("Color range not set for", DEMOTE),
+    # the scaler, set up for a picture in one of the old full-range formats (yuvj420p: a camera that sends full
+    # range decoded on the CPU, every MJPEG picture): it is the format's name that is deprecated, and the range
+    # is taken from it (libswscale/utils.c, sws_init_context; AV_LOG_WARNING).  A window without --opengl, a
+    # snapshot and a software encoder convert such a picture; the line came once into the log of each start.
+    ("deprecated pixel format used", DEMOTE),
     # one line per NAL unit (h2645_parse.c; AV_LOG_DEBUG): 30+ a second per camera at -l TRACE
     ("nal_unit_type:", DROP),
 )

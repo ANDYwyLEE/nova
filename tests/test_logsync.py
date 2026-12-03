@@ -124,6 +124,7 @@ def test_noise_is_demoted_or_dropped(root_handler):
     h264.warning("SEI type 5 overread by 8 bits")
     logging.getLogger("libav.flv").warning("Failed to update header with correct duration.")
     logging.getLogger("libav.h264_videotoolbox").warning("Color range not set for nv12. Using MPEG range.")
+    logging.getLogger("libav.swscaler").warning("deprecated pixel format used, make sure you did set range correctly")
     h264.error("a real error")
     logging.getLogger("other").error("non-existing PPS 0 referenced")   # not FFmpeg's: untouched
     assert records == ["40 libav.h264 a real error", "40 other non-existing PPS 0 referenced"]
@@ -135,6 +136,30 @@ def test_noise_is_demoted_or_dropped(root_handler):
     h264.log(5, "Reinit context to 1920x1088, pix_fmt: yuv420p")
     assert records == ["10 libav.h264 non-existing PPS 0 referenced",
                        "5 libav.h264 Reinit context to 1920x1088, pix_fmt: yuv420p"]
+
+
+def test_the_scaler_s_line_about_a_full_range_picture_is_debug(root_handler):
+    """The line as the scaler itself says it: a full-range picture (yuvj420p) converted for a window without
+    --opengl left `deprecated pixel format used, make sure you did set range correctly` in the log of every
+    start, as a warning (a 25 fps HEVC camera on the MacBook Pro, December 2026)."""
+    import av
+    import dispframe
+    records, h = root_handler
+    root = logging.getLogger()
+    skip = av.logging.get_skip_repeated()
+    av.logging.set_skip_repeated(False)                          # PyAV keeps the second of two equal lines to itself
+    try:
+        root.setLevel(logging.DEBUG)
+        logsync.setup_av_logging()
+        dispframe.rgba_array(av.VideoFrame(64, 48, "yuvj420p"))
+        assert [r for r in records if "deprecated pixel format used" in r and r.startswith("10 libav.")], records
+        root.setLevel(logging.INFO)
+        logsync.setup_av_logging()
+        records.clear()
+        dispframe.rgba_array(av.VideoFrame(64, 48, "yuvj420p"))
+        assert records == []
+    finally:
+        av.logging.set_skip_repeated(skip)
 
 
 def test_pyavs_unused_option_report_for_nova_s_protocol_options_is_debug(root_handler):
