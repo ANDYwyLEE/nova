@@ -767,6 +767,48 @@ def test_video_stall_with_audio_flowing_reconnects(qapp, tmp_path, monkeypatch, 
     assert any("no video for" in r.getMessage() and "reconnecting" in r.getMessage() for r in caplog.records)
 
 
+class SilentContainer:
+    """demux() whose read of packet `at` waits `wait` seconds, or is cut with FFmpeg's error for it."""
+    def __init__(self, c, at, wait=0.0, cut=False):
+        self.c, self.at, self.wait, self.cut, self.streams = c, at, wait, cut, c.streams
+
+    def demux(self, *s):
+        for n, p in enumerate(self.c.demux(*s)):
+            if n == self.at:
+                time.sleep(self.wait)
+                if self.cut:
+                    raise av.error.ExitError(1414092869, "Immediate exit requested")
+            yield p
+
+
+def test_a_read_that_took_the_whole_timeout_ends_the_connection(qapp, clip, caplog):
+    """A camera drops its session without a word (a MacBook woken from sleep found one so).  The read is
+    cut after NOVA_TIMEOUT, and FFmpeg's RTSP reader answers that cut with the part of a picture it had,
+    as a packet: Nova went on, and gave the connection up only at the next cut, 20 s after the wake with
+    a still picture.  The packet that took the whole time is the cut."""
+    caplog.set_level(logging.DEBUG)
+    w = _worker(str(clip))
+    w._read_limit_s = 0.3
+    with av.open(str(clip)) as c:
+        w._stream_loop(SilentContainer(c, at=30, wait=0.35), "clip")
+    assert 0 < w._session_frames < 30
+    assert _said(caplog, "nothing came from the source for") and _said(caplog, "reconnecting")
+
+    caplog.clear()                                          # in time: the stream as it comes
+    w = _worker(str(clip))
+    w._read_limit_s = 0.3
+    with av.open(str(clip)) as c:
+        w._stream_loop(SilentContainer(c, at=30, wait=0.1), "clip")
+    assert w._session_frames >= 70 and not _said(caplog, "nothing came from the source")
+
+    caplog.clear()                                          # the cut that comes as FFmpeg's error: the same words
+    w = _worker(str(clip))
+    with av.open(str(clip)) as c:
+        w._stream_loop(SilentContainer(c, at=30, cut=True), "clip")
+    assert 0 < w._session_frames < 30
+    assert _said(caplog, "nothing came from the source for") and not _said(caplog, "Immediate exit requested")
+
+
 # ---------------------------------------------------------------- frame rate
 @pytest.mark.parametrize("avg, guessed, expect", [
     (Fraction(25), None, 25),

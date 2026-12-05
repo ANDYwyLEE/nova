@@ -332,6 +332,29 @@ class _NoAnswer(Exception):
     """A decoder's call did not come back within HW_ANSWER_S."""
 
 
+def _in_time(packets, limit):
+    """The packets of a connection, as long as each comes within `limit` seconds (None: no limit).
+
+    A read that waits that long is cut (PyAV's timeout, NOVA_TIMEOUT), and a connection that has gone
+    silent ended there with FFmpeg's words for it, "Immediate exit requested".  Not always at the first
+    cut: when part of a picture had arrived before the silence, FFmpeg's RTSP reader answers the cut with
+    that part as a packet and the next one with the error, and the connection was given up after twice
+    the time.  (A MacBook woken from sleep, a camera that had dropped the session without a word: 20 s
+    with a still picture and nothing said.)  A packet that took the whole time is such a cut."""
+    it = iter(packets)
+    while True:
+        t = time.monotonic()
+        try:
+            packet = next(it)
+        except StopIteration:
+            return
+        except av.error.ExitError:
+            raise _Reconnect(f"nothing came from the source for {time.monotonic() - t:.0f} s") from None
+        if limit and time.monotonic() - t >= limit:
+            raise _Reconnect(f"nothing came from the source for {time.monotonic() - t:.0f} s")
+        yield packet
+
+
 class _Answering:
     """decode() of a decoder of MAY_HANG_DECODERS: on a thread of its own, with a time limit."""
     _END = object()
@@ -820,6 +843,7 @@ class VideoWorker(QThread):
         self._hw_backoff = HW_RETRY_S
         self._gops = deque(maxlen=5)    # recent keyframe intervals (s), for the no-picture watchdog
         self._session_frames = 0        # video frames decoded on the current connection
+        self._read_limit_s = None       # a read of the open source is cut after this long (None: never)
         self._fail_streak = 0           # connection attempts in a row that gave no picture
         self.codec_name = "h264"
         self._clone_warned = False
@@ -1021,8 +1045,10 @@ class VideoWorker(QThread):
         # PyAV's interrupt callback: a blocking open()/read() gives up after NOVA_TIMEOUT so that
         # stop() and reconnects never hang forever (UDP sources, dead cameras, ...)
         t_s = _timeout_seconds()
+        self._read_limit_s = None
         if t_s > 0 and not device:
             kwargs["timeout"] = (t_s, t_s)
+            self._read_limit_s = t_s
         # No hwaccel here: a hardware context given to av.open() is created for the standard decoder
         # even when a dedicated one (h264_cuvid) decodes, and any hardware problem fails the whole open.
         # The decoder is chosen once the stream is known (_VideoDecode).
@@ -1528,7 +1554,7 @@ class VideoWorker(QThread):
         handed = {"recorder": False, "streamer": False}     # -e copy: packets go there, from a key picture on
         load = _Load(fps_cap, cpu_idle, self._late)
         try:
-            for packet in container.demux(*streams):
+            for packet in _in_time(container.demux(*streams), self._read_limit_s):
                 if not self.run_flag: break
                 if packet.dts is None: continue
                 now = time.monotonic()
