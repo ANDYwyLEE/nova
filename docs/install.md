@@ -47,6 +47,7 @@ Every combination below was run with real cameras, most of them recording severa
 | Windows 11 | Intel UHD 620 (8th generation; drivers of 2020 and 2022) | Option A and Option B | `qsv`, `d3d11va`, `dxva2`, `d3d12va` | `h264_qsv`, `hevc_qsv` |
 | Windows 11 | AMD Radeon (Ryzen 9 5900HX) | Option A and Option B | `d3d11va`, `dxva2`, `amf` | `h264_amf`, `h264_mf` |
 | Windows 11 | NVIDIA RTX 4090 (driver 621.24) in the same PC, both monitors on it, the Radeon beside it | Option A and Option B | `cuda`, `dxva2`, `d3d12va`, `d3d11va` (which costs more CPU on this card: [Windows](#windows)); on the Radeon `amf` and `d3d11va --gpu 1` | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `h264_mf`; `h264_amf` on the Radeon |
+| macOS 11 | MacBook Air 2013 (Intel HD Graphics 5000) | MacPorts, PySide6 6.7.3 ([older macOS](#macos)) | `videotoolbox` | `h264_videotoolbox` |
 | macOS 15 | Intel iMac 2019 (Radeon Pro 555X) | MacPorts | `videotoolbox` | `h264_videotoolbox` |
 | macOS 27 | MacBook Pro with an Apple M6 (its own screen and an external one) | MacPorts | `videotoolbox` for H.264 and HEVC cameras | `h264_videotoolbox`, `hevc_videotoolbox` |
 | any of them | none | wheel | software | `libx264` |
@@ -238,7 +239,7 @@ pip install --no-build-isolation . && cd ..
 
 ## macOS
 
-Minimum versions follow the `av` wheel: **Intel Macs need macOS 11 Big Sur or later** (`macosx_11_0_x86_64`), **Apple Silicon Macs need macOS 14 Sonoma or later** (`macosx_14_0_arm64`; every M-series Mac can run it). Python 3.12 or newer; the tests run with 3.15 on GitHub's Apple Silicon runner (`pip` compiles PyOpenGL-accelerate for it, with Xcode's tools). Older PyAV releases had no macOS wheels at all (before 12.0, March 2024) or shipped FFmpeg without VideoToolbox (12.0 to 12.2); since 12.3 the wheel has VideoToolbox, so a custom FFmpeg build is only needed for SRT.
+**macOS 14 Sonoma or later** takes the lines below as they are, on an Intel Mac and on Apple Silicon: the wheels of PySide6 6.12, and of `av` for Apple Silicon, are built for macOS 14 (`macosx_14_0`; every M-series Mac can run it). **An Intel Mac that ends at macOS 11 Big Sur, 12 Monterey or 13 Ventura** takes an older PySide6 with one more line: *Older macOS* below. Python 3.12 or newer; the tests run with 3.15 on GitHub's Apple Silicon runner (`pip` compiles PyOpenGL-accelerate for it, with Xcode's tools). Older PyAV releases had no macOS wheels at all (before 12.0, March 2024) or shipped FFmpeg without VideoToolbox (12.0 to 12.2); since 12.3 the wheel has VideoToolbox, so a custom FFmpeg build is only needed for SRT.
 
 ```bash
 xcode-select --install
@@ -252,6 +253,15 @@ cp cameras.example.ini cameras.ini && chmod 600 cameras.ini && ./nova start   # 
 ```
 
 Checked with exactly these commands on an Intel iMac (2019, macOS 15.7, MacPorts; 2026-11-10, the tests and a camera in a window again on 2026-11-20, macOS 15.8.3) and on a MacBook Pro with an Apple M6 (macOS 27.0, MacPorts 2.12.7; 2026-11-30, the tests and cameras in windows again on 2026-12-03, macOS 27.2.1), a machine that had neither Xcode's tools nor MacPorts before: from `git clone` to the last package took 18 seconds there, `nova doctor` and the tests pass, and its cameras decode and record through VideoToolbox. GitHub's Apple Silicon runner has the tests every week.
+
+**Older macOS** (an Intel Mac that ends at macOS 11, 12 or 13): PySide6's wheels are built for macOS 14 since 6.12, for macOS 13 up to 6.11, for macOS 12 up to 6.9 and for macOS 11 up to 6.7, so there `pip` ends the line above with `No matching distribution found for PySide6_Essentials==6.12.0` (or `shiboken6==6.12.0`). Everything else installs as it is pinned. In place of that line:
+
+```bash
+sed 's/==6\.12\.0/==6.7.3/' requirements.txt > requirements-old.txt     # macOS 11; on macOS 12: 6.9.3, on macOS 13: 6.11.3
+CFLAGS="-I/opt/local/include" LDFLAGS="-L/opt/local/lib" pip install -r requirements-old.txt
+```
+
+PySide6 6.7.3 is for Python up to 3.12 and 6.9.3 up to 3.13: on macOS 11 the venv is made with `python3.12`, as above. Run on a MacBook Air of 2013 (Core i7-4650U, Intel HD Graphics 5000, macOS 11.7.11, the last this Mac takes; MacPorts; 2026-12-05): the install (38 seconds from `git clone` to the last package), `nova doctor`, the tests, cameras in windows through `nova start`, recording. A 1080p H.264 camera at 10 fps in a window with `--opengl` takes 9 % of one core there and an H.265 one at 25 fps 19 %; recording without a window 6 and 12 % with `h264_videotoolbox`, and 2 % with `-e copy`. Its VideoToolbox decodes H.264 from 640x360 to 3840x2160 and refuses 320x180, which Nova then decodes in software with a line in the log; H.265, for which this Mac has no hardware, VideoToolbox takes and decodes on the CPU at about the cost of FFmpeg's own decoder (19 % against 22). The lines for macOS 12 and 13 have not been run on a Mac: they follow the names of the wheels, and Nova's tests pass with PySide6 6.9.3 and 6.11.3 on Linux.
 
 What VideoToolbox accelerates is decided by the Mac, not by the wheel: H.264 on every supported Mac, HEVC decode/encode on Apple Silicon and on Intel Macs from 2016 (6th-generation Core) on. On an older Intel Mac one direction may fall back to software while the other is accelerated; the log lines `HW decoder:` / `software decoder` and `[AVWriter]` show which.
 
