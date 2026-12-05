@@ -1,5 +1,6 @@
 """Camera window behaviour with a fake core on the offscreen platform: zoom and geometry persistence,
 mouse and keyboard handling. QSettings point at a temp dir (conftest), never at the user's Nova.conf."""
+import logging
 import os
 import sys
 import time
@@ -337,6 +338,128 @@ def test_place_kept_while_its_monitor_sleeps_and_restored_when_it_returns(make, 
     w._screens_settled()
     app.processEvents()
     assert w.geometry() == QRect(100, 100, 320, 180) and not w._geom_hold
+
+
+LCD, EXT = ("Built-in Display", "", "", ""), ("S34CG50", "SAM", "S34CG50", "H1AK500000")
+LID_OPEN = [(LCD, QRect(0, 0, 1512, 982)), (EXT, QRect(1512, 0, 3440, 1440))]
+LID_CLOSED = [(EXT, QRect(0, 0, 3440, 1440))]
+
+
+def screens_are(w, monkeypatch, screens, quiet=False):
+    """The window sees these screens, (identity, whole area) each, the first one primary; quiet: they have
+    been so for a while, and the window was put where it is by its user."""
+    monkeypatch.setattr(w, "_arrangement", lambda: [(i, QRect(r)) for i, r in screens])
+    monkeypatch.setattr(w, "_screens", lambda: [(QRect(r), QRect(r)) for _, r in screens])
+    if quiet:
+        w._on_screens_changed()
+        w._screens_settled()
+        w._placed_by_user()
+
+
+def test_a_place_goes_with_its_monitor_when_the_monitor_s_corner_moves(make, app, monkeypatch, caplog):
+    """A MacBook with a second monitor at its right, and a window 200 px into that monitor.  The lid is
+    closed: the monitor is alone, its corner at 0,0, and macOS leaves the window where it is on it.  Nova
+    held the numbers 1712,100, found them "on a screen" and moved the window 1512 px to the right; with the
+    lid open again it moved it back.  The place is 200,100 on its monitor, with the lid open or closed."""
+    w, core = make("100,100,320,180", None)
+    screens_are(w, monkeypatch, LID_OPEN, quiet=True)
+    w.place("1712,100,800,450")
+    app.processEvents()
+    w._persist_if_changed()
+    assert stored(core)[0] == "1712,100,800,450"
+
+    screens_are(w, monkeypatch, LID_CLOSED)
+    w._on_screens_changed()
+    w.setGeometry(200, 100, 800, 450)            # macOS: the same spot on the monitor, in the new numbers
+    app.processEvents()
+    with caplog.at_level(logging.INFO):
+        w._screens_settled()
+    app.processEvents()
+    w._persist_if_changed()
+    assert w.geometry() == QRect(200, 100, 800, 450) and not w._geom_hold
+    assert stored(core)[0] == "200,100,800,450"
+    assert "back to" not in caplog.text and "1712,100,800,450 with it: 200,100,800,450" in caplog.text
+
+    screens_are(w, monkeypatch, LID_OPEN)
+    w._on_screens_changed()                      # a system that leaves the window at its numbers
+    w._screens_settled()
+    app.processEvents()
+    w._persist_if_changed()
+    assert w.geometry() == QRect(1712, 100, 800, 450) and not w._geom_hold
+    assert stored(core)[0] == "1712,100,800,450"
+
+
+def test_a_place_whose_monitor_is_gone_is_not_another_monitor_s(make, app, monkeypatch):
+    """The window on the MacBook's own screen at 100,100.  Lid closed: those numbers are on the second
+    monitor now, which is not where the user put it.  It stays where the system moved it, its place stays
+    on record, and it is back there when the lid opens."""
+    w, core = make("100,100,320,180", None)
+    screens_are(w, monkeypatch, LID_OPEN, quiet=True)
+    w.place("100,100,640,360")
+    app.processEvents()
+    w._persist_if_changed()
+
+    screens_are(w, monkeypatch, LID_CLOSED)
+    w._on_screens_changed()
+    w.setGeometry(100, 558, 640, 360)            # macOS puts it on the monitor that is left
+    app.processEvents()
+    w._screens_settled()
+    app.processEvents()
+    w._persist_if_changed()
+    assert w.geometry() == QRect(100, 558, 640, 360) and w._geom_hold
+    assert stored(core)[0] == "100,100,640,360"
+
+    screens_are(w, monkeypatch, LID_OPEN)
+    w._on_screens_changed()
+    w.setGeometry(1612, 558, 640, 360)           # ... and leaves it on that monitor
+    app.processEvents()
+    w._screens_settled()
+    app.processEvents()
+    assert w.geometry() == QRect(100, 100, 640, 360) and not w._geom_hold
+
+
+def test_a_monitor_that_comes_back_at_the_other_side_has_its_windows_back(make, app, monkeypatch):
+    w, core = make("100,100,320,180", None)
+    screens_are(w, monkeypatch, LID_OPEN, quiet=True)
+    w.place("1712,100,800,450")
+    app.processEvents()
+    screens_are(w, monkeypatch, LID_OPEN[:1])     # unplugged
+    w._on_screens_changed()
+    w.setGeometry(700, 180, 500, 280)
+    app.processEvents()
+    w._screens_settled()
+    assert w._geom_hold and w.geometry() == QRect(700, 180, 500, 280)
+    screens_are(w, monkeypatch, [LID_OPEN[0], (EXT, QRect(-3440, 0, 3440, 1440))])     # plugged in, now at the left
+    w._on_screens_changed()
+    w._screens_settled()
+    app.processEvents()
+    w._persist_if_changed()
+    assert w.geometry() == QRect(-3240, 100, 800, 450) and not w._geom_hold
+    assert stored(core)[0] == "-3240,100,800,450"
+
+
+def test_monitors_that_cannot_be_told_apart_keep_the_place_until_they_are_as_they_were(make, app, monkeypatch):
+    """Two monitors of one make without serial numbers, or a system that names none: whose corner moved is
+    not known.  The place stays on record, the window where it is, until the screens are as they were."""
+    for ident in (("DELL U2720Q", "", "", ""), None):
+        two = [(ident, QRect(0, 0, 3840, 2160)), (ident, QRect(3840, 0, 3840, 2160))]
+        w, core = make("100,100,320,180", None, key=f"t_twins_{bool(ident)}")
+        screens_are(w, monkeypatch, two, quiet=True)
+        w.place("4000,100,800,450")
+        app.processEvents()
+        w._persist_if_changed()
+        screens_are(w, monkeypatch, [(ident, QRect(0, 0, 3840, 2160)), (ident, QRect(0, 2160, 3840, 2160))])
+        w._on_screens_changed()
+        w.setGeometry(160, 2260, 800, 450)
+        app.processEvents()
+        w._screens_settled()
+        w._persist_if_changed()
+        assert w._geom_hold and w.geometry() == QRect(160, 2260, 800, 450) and stored(core)[0] == "4000,100,800,450"
+        screens_are(w, monkeypatch, two)
+        w._on_screens_changed()
+        w._screens_settled()
+        app.processEvents()
+        assert w.geometry() == QRect(4000, 100, 800, 450) and not w._geom_hold
 
 
 def test_a_place_off_every_screen_goes_to_the_nearest_monitor(make, monkeypatch):

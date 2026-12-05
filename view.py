@@ -125,9 +125,14 @@ class Nova(QOpenGLWindow):
 
         # The window's place on record. While a monitor is missing (unplugged, or a DisplayPort monitor
         # asleep) the window manager moves windows around; then the place the user chose stays on record
-        # (_held_place) until its monitor is back or the user moves the window.
+        # (_held_place) until its monitor is back or the user moves the window.  A place is a place on its
+        # monitor: the numbers are kept with the monitor they were on and with the screens there were then
+        # (_held_place_now), because the same numbers are elsewhere once a monitor's corner has moved.
         self._geom_hold = False
         self._held_place = None
+        self._held_screen = None    # (identity, whole area) of the place's monitor when the hold began
+        self._held_among = None     # the screens there were then: [(identity, whole area)]
+        self._screens_known = self._arrangement()      # the screens as they were when last quiet
         # sway and Hyprland ignore the positions a window asks for; there Nova places it through their IPC
         plat = QGuiApplication.platformName()          # not for offscreen windows (tests, --headless)
         self.wm = Placer.for_session() if plat == "xcb" or plat.startswith("wayland") else None
@@ -741,19 +746,38 @@ class Nova(QOpenGLWindow):
     def _primary_rect(self) -> QRect:
         return QGuiApplication.primaryScreen().availableGeometry()
 
-    def _nearest_screen(self, r: QRect):
-        """(whole area, usable area) of the screen nearest to r: the one r overlaps most, else the one r
-        is closest to; among equals the primary screen.  None without a screen."""
+    @staticmethod
+    def _nearest(wholes, r: QRect):
+        """Index of the area nearest to r: the one r overlaps most, else the one r is closest to; among
+        equals the first.  None for an empty list."""
         best, best_key = None, None
-        for whole, usable in self._screens():
+        for n, whole in enumerate(wholes):
             i = r.intersected(whole)
             overlap = max(0, i.width()) * max(0, i.height())
             dx = max(whole.left() - r.right(), r.left() - whole.right(), 0)
             dy = max(whole.top() - r.bottom(), r.top() - whole.bottom(), 0)
             key = (-overlap, dx * dx + dy * dy)
             if best_key is None or key < best_key:
-                best, best_key = (whole, usable), key
+                best, best_key = n, key
         return best
+
+    def _nearest_screen(self, r: QRect):
+        """(whole area, usable area) of the screen nearest to r (_nearest); among equals the primary
+        screen.  None without a screen."""
+        screens = self._screens()
+        n = self._nearest([whole for whole, _ in screens], r)
+        return None if n is None else screens[n]
+
+    def _arrangement(self):
+        """[(identity, whole area)] of the screens as they are now.  The identity is what Qt knows of the
+        monitor (name, maker, model, serial number): the same after its corner has moved among the
+        screens; None where nothing is known."""
+        known = {}
+        for s in QGuiApplication.screens():
+            g = s.geometry()
+            ident = (s.name(), s.manufacturer(), s.model(), s.serialNumber())
+            known[(g.x(), g.y(), g.width(), g.height())] = ident if any(ident) else None
+        return [(known.get((r.x(), r.y(), r.width(), r.height())), QRect(r)) for r in self._screen_rects()]
 
     def _nearest_usable(self, r: QRect) -> QRect:
         """The usable area of the screen nearest to r (_nearest_screen)."""
@@ -792,32 +816,72 @@ class Nova(QOpenGLWindow):
         sleeps). The window manager may now move windows; keep the place the user chose on record."""
         if not self.is_running: return
         if not self._geom_hold:
+            g = self._normal_geometry()
             self._geom_hold = True
-            self._held_place = _geom_str(self._normal_geometry())
-            logging.debug(f"[Nova] screens changed: keeping the place {self._held_place} on record")
+            self._held_place = _geom_str(g)
+            # the numbers are those of the screens as they were before this change
+            self._held_among = self._screens_known
+            n = self._nearest([whole for _, whole in self._held_among], g)
+            self._held_screen = None if n is None else self._held_among[n]
+            logging.debug(f"[Nova] screens changed: keeping the place {self._held_place} on record "
+                          f"(on {self._held_screen}, among {self._held_among})")
         self._screen_timer.start()          # settle SCREEN_SETTLE_MS after the last change
 
+    def _held_place_now(self, place: QRect):
+        """Where the place on record is among the screens as they are now; None while its monitor is away.
+
+        The screens are as they were when the hold began: the place itself.  Its monitor is there, with
+        its corner elsewhere: the place went with it.  (A MacBook's lid is closed with a second monitor
+        beside it: that monitor's corner goes from 1512,0 to 0,0 and macOS leaves its windows where they
+        are on it.  The old numbers are 1512 further to the right there, and Nova put the windows back
+        to them: December 2026.)  Its monitor is not there, or cannot be told from another: None, even
+        when the numbers are on some screen, which is then another monitor's.  A place that was on no
+        screen when the window opened has no monitor on record: it is back when it is on a screen."""
+        if self._held_screen is None:
+            return QRect(place) if self._on_screen(place) else None
+        now = self._arrangement()
+        box = lambda r: (r.x(), r.y(), r.width(), r.height())           # noqa: E731
+        if sorted(box(r) for _, r in now) == sorted(box(r) for _, r in self._held_among):
+            return QRect(place)
+        ident, was = self._held_screen
+        same = [r for i, r in now if ident is not None and i == ident]
+        if len(same) != 1:
+            return None
+        there = place.translated(same[0].topLeft() - was.topLeft())
+        return QRect(*self._fit_on_screen(there.x(), there.y(), there.width(), there.height()))
+
     def _screens_settled(self):
-        """The monitors have been quiet for a while. If the remembered place is on a screen again, put the
-        window back there (the window manager moved it away) and end the hold. If its monitor is still
-        gone, keep the place on record and only make sure the window itself can be reached."""
-        if not self.is_running or not self._geom_hold: return
+        """The monitors have been quiet for a while. If the remembered place's monitor is there again, put
+        the window back to its place on it (the window manager moved it away) and end the hold. If its
+        monitor is still gone, keep the place on record and only make sure the window itself can be reached."""
+        if not self.is_running: return
+        self._screens_known = self._arrangement()
+        if not self._geom_hold: return
         place = _parse_geom(self._held_place)
         normal = self._is_normal_state()
-        if place is None or self._on_screen(place):
-            if place is not None and normal and self.geometry() != place:
-                logging.info(f"[Nova] screens changed: back to {self._held_place}")
-                self._set_geometry(place.x(), place.y(), place.width(), place.height())
-            self._geom_hold = False
-            self._held_place = None
+        there = self._held_place_now(place) if place is not None else None
+        if place is None or there is not None:
+            if there is not None:
+                if there != place:
+                    logging.info(f"[Nova] screens changed: its monitor is elsewhere among the screens, and the "
+                                 f"place {self._held_place} with it: {_geom_str(there)}")
+                if normal and self.geometry() != there:
+                    logging.info(f"[Nova] screens changed: back to {_geom_str(there)}")
+                    self._set_geometry(there.x(), there.y(), there.width(), there.height())
+                elif not normal and there != place:
+                    self._normal_geom = QRect(there)     # full screen or maximized: where it goes back to
+            self._end_hold()
         elif normal and not self._on_screen(self.geometry()):
             g = self._normal_geometry()
             self._set_geometry(*self._fit_on_screen(g.x(), g.y(), g.width(), g.height()))
 
+    def _end_hold(self):
+        self._geom_hold = False
+        self._held_place = self._held_screen = self._held_among = None
+
     def _placed_by_user(self):
         """The user moves or resizes the window: from now on its place is where it is."""
-        self._geom_hold = False
-        self._held_place = None
+        self._end_hold()
 
 
 
