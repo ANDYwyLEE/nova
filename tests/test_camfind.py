@@ -578,6 +578,23 @@ def test_find_marks_the_cameras_it_has_and_adds_nothing_unasked(tmp_path, camera
     assert _find(tmp_path, talk, [], monkeypatch, words=["8.8.8.0/24"]) == 1 and "only private networks" in talk.text
 
 
+def test_a_server_that_is_known_for_something_else_is_named_and_not_offered(tmp_path, camera, monkeypatch):
+    """A Freebox answered RTSP on its own address (its television channels): listed as "new" among the cameras."""
+    box, cam = _device(camera(server="fbxrtspd/1.2 Freebox RTSP server")), _device(camera())
+    box.server = camfind.rtsp_server("127.0.0.1", box.rtsp_port)             # as the search reads it
+    assert box.server == "fbxrtspd/1.2 Freebox RTSP se" and box.other() and not cam.other()
+    talk = Talk("")
+    assert _find(tmp_path, talk, [box, cam], monkeypatch) == 0
+    assert re.search(r"1\s+127\.0\.0\.1\s+RTSP on \d+ \"fbxrtspd/1\.2 Freebox RTSP se\"\s+no camera: a Freebox's television channels", talk.text)
+    assert re.search(r"2\s+127\.0\.0\.1\s+RTSP on \d+ \"Fake/1\.0\"\s+new", talk.text)
+    assert 'Numbers ("all" for the 1 new; Enter: none)' in talk.asked[0]
+    talk = Talk()
+    assert _find(tmp_path, talk, [box], monkeypatch, interactive=False) == 0
+    assert "0 of them are not in cameras.ini" in talk.text
+    box.onvif = 8899                                 # what answers the ONVIF probe as a camera is one
+    assert not box.other()
+
+
 def test_find_gives_up_on_a_camera_before_it_locks_the_account(tmp_path, camera, monkeypatch):
     cam, good = camera(), camera(paths=("/stream1",))
     talk = Talk("1 2", "admin", "wrong", "admin", "wrong2", "admin", "wrong3",      # three refusals: left out

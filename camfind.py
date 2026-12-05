@@ -72,6 +72,9 @@ RTSP_PATHS = (
     "/11", "/onvif1", "/live", "/1",
 )
 REFUSED = "refused"                              # stream_url's reason for a user name or password the camera does not take
+NOT_CAMERAS = (                                  # RTSP servers that are no camera's, by the beginning of their Server line
+    ("fbxrtspd", "a Freebox's television channels"),      # the router of a French provider: its TV, for the players at home
+)
 
 
 class Device:
@@ -101,6 +104,13 @@ class Device:
 
     def is_xmeye(self):
         return self.dvrip or self.server.lower().startswith("h264dvr")
+
+    def other(self):
+        """What this is when its RTSP server is known for something else than a camera, else "".  What also
+        answered the ONVIF probe as a video device is a camera, whatever its server calls itself."""
+        if self.onvif or self.dvrip:
+            return ""
+        return next((what for start, what in NOT_CAMERAS if self.server.lower().startswith(start)), "")
 
 
 def clean(text, limit=40):
@@ -851,8 +861,9 @@ def main(config, words, cameras, example, out=print, ask=input, ask_hidden=getpa
     wide = max(len(d.what()) for d in found)
     out(f"  {'#':>2}  {'address':<15}  {'what answers':<{wide}}  {name_of}")
     for i, d in enumerate(found, 1):
-        out(f"  {i:>2}  {d.ip:<15}  {d.what():<{wide}}  {', '.join(have.get(d.ip, [])) or 'new'}")
-    new = [i for i, d in enumerate(found, 1) if d.ip not in have]
+        other = d.other() and f"no camera: {d.other()}"
+        out(f"  {i:>2}  {d.ip:<15}  {d.what():<{wide}}  {', '.join(have.get(d.ip, [])) or other or 'new'}")
+    new = [i for i, d in enumerate(found, 1) if d.ip not in have and not d.other()]
     out("")
     if not interactive:
         out(f"{len(new)} of them {'is' if len(new) == 1 else 'are'} not in {name_of}. "
