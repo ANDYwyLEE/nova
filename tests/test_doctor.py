@@ -297,6 +297,7 @@ def test_quick_sync_check_says_what_is_missing(monkeypatch):
     assert "Intel graphics driver" in check({"qsv"}, [], err)[1]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="VA driver folders are Linux's (a list with colons)")
 def test_the_intel_runtime_is_found_with_its_driver(monkeypatch, tmp_path):
     import ctypes.util
     monkeypatch.setenv("LIBVA_DRIVERS_PATH", str(tmp_path))
