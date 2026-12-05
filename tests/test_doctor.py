@@ -280,6 +280,12 @@ def test_quick_sync_check_says_what_is_missing(monkeypatch):
     assert mark == "ℹ" and "intel-media-va-driver-non-free libmfx-gen1.2" in text and "MFX session: -9" in text
     mark, text = check({"qsv"}, [intel], err)                         # asked for and not working: worth fixing
     assert mark == "⚠" and "software decoding" in text and "apt install" in text
+    # both packages are there and no session starts (a UHD Graphics 600 of 2019): not the packages again
+    mark, text = check(set(), [intel], err, installed=True)
+    assert mark == "ℹ" and "apt install" not in text and "11th generation" in text and "--accel vaapi" in text
+    mark, text = check({"qsv"}, [intel], err, installed=True)
+    assert mark == "⚠" and "apt install" not in text and "docs/custom-ffmpeg.md" in text
+    assert check({"qsv"}, [intel], None, installed=True)[0] == "✓"
     monkeypatch.setattr(doctor.shutil, "which", lambda tool: None)    # no package manager Nova knows
     assert "apt" not in check({"qsv"}, [intel], err)[1] and "Quick Sync runtime" in check({"qsv"}, [intel], err)[1]
     for tool, word in (("dnf", "RPM Fusion"), ("zypper", "libmfx-gen1_2"), ("pacman", "vpl-gpu-rt")):
@@ -289,6 +295,18 @@ def test_quick_sync_check_says_what_is_missing(monkeypatch):
     assert check({"qsv"}, [], "")[0] == "⚠" and check(set(), [intel], "") is None      # a build without h264_qsv
     monkeypatch.setattr(doctor, "LINUX", False)
     assert "Intel graphics driver" in check({"qsv"}, [], err)[1]
+
+
+def test_the_intel_runtime_is_found_with_its_driver(monkeypatch, tmp_path):
+    import ctypes.util
+    monkeypatch.setenv("LIBVA_DRIVERS_PATH", str(tmp_path))
+    monkeypatch.setattr(doctor.os.path, "exists", lambda p: p == str(tmp_path / "iHD_drv_video.so") and (tmp_path / "iHD_drv_video.so").is_file())
+    monkeypatch.setattr(ctypes.util, "find_library", lambda name: "libmfx-gen.so.1.2" if name == "mfx-gen" else None)
+    assert not doctor.intel_runtime_installed()                       # the runtime without the driver
+    (tmp_path / "iHD_drv_video.so").write_bytes(b"")
+    assert doctor.intel_runtime_installed()
+    monkeypatch.setattr(ctypes.util, "find_library", lambda name: None)
+    assert not doctor.intel_runtime_installed()                       # the driver without the runtime
 
 
 def test_vaapi_check_names_the_gpu_without_vaapi():

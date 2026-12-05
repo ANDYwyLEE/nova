@@ -373,6 +373,25 @@ def intel_packages_hint():
     return "install Intel's media driver (iHD, the build with encoders) and its Quick Sync runtime (docs/install.md)"
 
 
+def intel_runtime_installed():
+    """True when Intel's Quick Sync runtime (libmfx-gen) and its VA driver (iHD) are both on this Linux
+    system: a session that does not start then is not a missing package."""
+    import ctypes.util
+    import glob
+    try:
+        runtime = ctypes.util.find_library("mfx-gen")
+    except Exception:                                # no ldconfig, no compiler: not known
+        return False
+    dirs = [d for d in os.environ.get("LIBVA_DRIVERS_PATH", "").split(":") if d]
+    dirs += glob.glob("/usr/lib/*/dri") + ["/usr/lib64/dri", "/usr/lib/dri", "/usr/lib64/dri-nonfree", "/usr/lib/dri-nonfree"]
+    return bool(runtime) and any(os.path.exists(os.path.join(d, "iHD_drv_video.so")) for d in dirs)
+
+
+OLDER_INTEL = ("Intel's runtime and driver are installed: the runtime is for Intel graphics from the 11th generation "
+               "(2020) on, and an older GPU decodes and records with --accel vaapi and a custom FFmpeg "
+               "(docs/custom-ffmpeg.md)")
+
+
 def node_access(gpus, can=os.access):
     """[(vendor, ids, node, group)] of the Intel/AMD GPUs whose render node this user cannot open.  A desktop
     login is given the access (an ACL of the seat); over ssh, in a service or in a container it takes the
@@ -544,9 +563,11 @@ def quick_sync_error():
         return f"{type(e).__name__}: {e}"
 
 
-def quick_sync_check(accels, gpus, error):
+def quick_sync_check(accels, gpus, error, installed=False):
     """The check line for Quick Sync, or None when it is of no interest here: asked for with --accel qsv,
-    or an Intel GPU is in the machine (Linux, where the runtime is two packages away)."""
+    or an Intel GPU is in the machine (Linux, where the runtime is two packages away).  installed: the
+    two packages are there already (intel_runtime_installed), so naming them again would send the user in
+    a circle: a Celeron J4125 (UHD Graphics 600) had both and no session."""
     wanted = "qsv" in accels
     intel = [g for g in gpus if g[0] == "Intel"]
     if not wanted and not intel:
@@ -555,10 +576,12 @@ def quick_sync_check(accels, gpus, error):
         return ("⚠", "--accel qsv is in cameras.ini but this FFmpeg build has no h264_qsv") if wanted else None
     if error is None:
         return ("✓", "Quick Sync starts on this machine: --accel qsv decodes and records on the Intel GPU")
-    fix = (intel_packages_hint() if LINUX else "update the Intel graphics driver")
+    fix = ((OLDER_INTEL if installed else intel_packages_hint()) if LINUX else "update the Intel graphics driver")
     short = " ".join(str(error).split("last error log:")[-1].split())[:90]      # FFmpeg's own words, when it has any
     if wanted:
         return ("⚠", f"--accel qsv is in cameras.ini but Quick Sync does not start ({short}): software decoding; {fix}")
+    if installed and LINUX:
+        return ("ℹ", f"Quick Sync does not start on the Intel GPU ({short}); {fix}")
     return ("ℹ", f"the Intel GPU could decode and record with --accel qsv, but Quick Sync does not start ({short}): {fix}")
 
 
@@ -1016,7 +1039,8 @@ def checks(gl, ffmpeg, gpu, cfg, free, config_path, python=None):
                                    if os.path.basename(node) in closed else vaapi_error(node)))
         if (("qsv" in accels and not accel_obstacle("qsv")) or any(g[0] == "Intel" for g in gpus)) \
                 and not any(b[0] == "Intel" for b in blocked):      # no Intel GPU: said above, and no driver to advise
-            line = quick_sync_check(accels, gpus, quick_sync_error())
+            error = quick_sync_error()
+            line = quick_sync_check(accels, gpus, error, bool(error) and LINUX and intel_runtime_installed())
             if line:
                 out.append(line)
         xm = [c for c in cs if c.enabled and c.url.lower().startswith("xmeye://")]
