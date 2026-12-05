@@ -103,6 +103,7 @@ One `nova.py` process is one camera. The decoder thread hands frames to the GUI 
 | `nova.py` | command line, logging, Qt application, shutdown |
 | `nova`, `nova.bat`, `cams.py`, `cameras.example.ini` | the launcher (`nova start / record / run / stop / restart / status / list / find / layout`), its implementation and the camera-list template (`cameras.ini` is git-ignored) |
 | `novacore.py` | per-camera controller: worker, recorder, streamer, audio, snapshots |
+| `awake.py` | the computer does not go to sleep by itself while a camera records or streams (macOS, Windows, Linux) |
 | `control.py` | the camera's control channel (`nova stop / status / layout apply` talk to a running camera through it) |
 | `camfind.py` | `nova find`: the search for cameras on the network (ONVIF discovery, RTSP), the question to a camera for its stream, the section written to `cameras.ini` |
 | `doctor.py` | `nova doctor`: versions, GPU and OpenGL driver, the FFmpeg build, audio devices, a masked summary of the configuration, checks |

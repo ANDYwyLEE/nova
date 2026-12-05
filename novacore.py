@@ -14,7 +14,11 @@ from videoworker import VideoWorker
 from recorder import AVRecorder
 from audioplayer import AudioPlayer
 from streamer import AVStreamer
+from awake import KeepAwake
 from util import printable
+
+
+AWAKE_CHECK_MS = 3000       # the second look at what the desktop made of the request to stay awake (awake.py)
 
 
 def settings_key(url):
@@ -105,9 +109,14 @@ class NovaCore(QObject):
         self.recorder.stat_sig.connect(self._bt_stat)
         self.audio.stat_sig.connect(self._bt_stat)
 
+        # while this camera records or streams, the computer does not go to sleep by itself (awake.py)
+        self.awake = KeepAwake(self.display_name)
+
     @Slot(bool)
     def _bt_stat(self, stat):
         logging.trace(f"[NovaCore] button status changed: {stat}")
+        if self.awake.set(self.recorder.is_on() or self.streamer.is_on()):
+            QTimer.singleShot(AWAKE_CHECK_MS, self.awake.check)
         self.bt_sig.emit()
 
 
@@ -159,6 +168,7 @@ class NovaCore(QObject):
         self.recorder.close()
         self.streamer.close()
         self.audio.close()
+        self.awake.set(False)
         return self.vid_worker.stop() is not False
 
 

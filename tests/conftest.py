@@ -10,6 +10,9 @@ sys.path.insert(0, ROOT)
 # Never a real display, on CI runners or in a desktop session: a session can export QT_QPA_PLATFORM itself
 # (Xfce's Wayland session sets wayland), and setdefault then put the GUI tests' windows on the screen.
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+# A test that records or streams does not hold the machine it runs on awake (awake.py); the tests of that
+# module take the variable out again.
+os.environ["NOVA_KEEP_AWAKE"] = "0"
 
 # Window settings (geometry/zoom per camera) must never reach the user's real Nova.conf: on Linux
 # QSettings follows XDG_CONFIG_HOME, elsewhere the ini format below is pointed at a temp dir.
