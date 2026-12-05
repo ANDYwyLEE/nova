@@ -390,12 +390,18 @@ def _system_list():
 
 
 def _listed(word, wanted, seconds=5):
+    """True: `word` is (or is not, as wanted) in the system's list; None: the list cannot be read here."""
     deadline = time.time() + seconds
     while True:
         text = _system_list()
-        if text is None or (word in text) == wanted or time.time() > deadline:
-            return text is None or (word in text) == wanted
+        if text is None:
+            return None
+        if (word in text) == wanted or time.time() > deadline:
+            return (word in text) == wanted
         time.sleep(0.2)
+
+
+UNREAD = "asked and let go without an error, but the system's list cannot be read here to see it (powercfg /requests is for administrators)"
 
 
 def test_this_system_is_asked_and_let_go(monkeypatch):
@@ -411,11 +417,14 @@ def test_this_system_is_asked_and_let_go(monkeypatch):
         assert names and releases
         if util.LINUX and "logind" not in names:
             return                                           # the session's hold has no list to read here
-        assert _listed(word, True), _system_list()
+        seen = _listed(word, True)
+        assert seen is not False, _system_list()
     finally:
         for release in releases:
             release()
-    assert _listed(word, False), _system_list()
+    assert _listed(word, False) is not False, _system_list()
+    if seen is None:
+        pytest.skip(UNREAD)
 
 
 def test_a_recording_nova_holds_the_computer_awake_and_lets_go_at_its_end(test_clip, tmp_path):
@@ -440,8 +449,10 @@ def test_a_recording_nova_holds_the_computer_awake_and_lets_go_at_its_end(test_c
         assert kept or "could not be asked to stay awake" in text, text
         if util.MAC or WINDOWS:
             assert kept, text
+        seen = True
         if kept and not (util.LINUX and "(logind" not in text):
-            assert _listed(word, True), (_system_list(), text)
+            seen = _listed(word, True)
+            assert seen is not False, (_system_list(), text)
         p.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGINT)
         try:
             p.wait(30)
@@ -456,4 +467,6 @@ def test_a_recording_nova_holds_the_computer_awake_and_lets_go_at_its_end(test_c
     assert "Traceback" not in text, text
     if kept and not WINDOWS:                                 # Ctrl+Break on Windows ends the process without the line
         assert "may go to sleep by itself again" in text, text
-    assert _listed(word, False), _system_list()
+    assert _listed(word, False) is not False, _system_list()
+    if seen is None:
+        pytest.skip(UNREAD)
