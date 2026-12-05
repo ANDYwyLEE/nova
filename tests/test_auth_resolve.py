@@ -468,8 +468,22 @@ def test_poisoned_cache_entry_is_ignored(device, cache_file):
     assert auth.resolve_input_uri(uri) == "rtsp://admin:pw@127.0.0.1/good"
 
 
+def _closed_ports(count):
+    """Ports of this machine nothing listens on."""
+    socks = [socket.socket() for _ in range(count)]
+    try:
+        for s in socks:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
+
+
 def test_onvif_port_scan_is_parallel_and_stoppable(monkeypatch):
-    # every port refused at once: the scan ends quickly instead of 25 x 1.5 s
+    # every port refused at once: the scan ends quickly instead of 25 x 1.5 s.  The scan's own ports are the
+    # machine's to use: a Mac had a service on 8888 that took the connection and never answered (8 s).
+    monkeypatch.setattr(auth, "ONVIF_PROBE_PORTS", _closed_ports(len(auth.ONVIF_PROBE_PORTS)))
     t0 = time.monotonic()
     assert auth.resolve_input_uri("onvif://admin:pw@127.0.0.1") is None
     # Windows retries a refused connect for ~2 s, and the SOAP fallbacks after the scan hit that too

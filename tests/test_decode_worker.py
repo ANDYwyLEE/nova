@@ -712,8 +712,9 @@ def test_cuvid_on_a_real_gpu(qapp, clip, caplog):
 @pytest.mark.skipif(not os.environ.get("NOVA_TEST_MAC"), reason="set NOVA_TEST_MAC=1 on a Mac to test its VideoToolbox")
 def test_videotoolbox_on_a_real_mac_joined_between_two_key_pictures(qapp, tmp_path, caplog):
     """45 pictures come before the stream's first key picture.  An Apple M6 refused each of them and the
-    camera went to the software decoder; an Intel iMac took them in silence.  Both now begin at the key picture."""
-    joined = _write_clip(tmp_path / "joined.nut", frames=150, gop=50, skip_video=5)
+    camera went to the software decoder; an Intel iMac took them in silence.  Both now begin at the key picture.
+    640x360: a MacBook Air of 2013 (Intel HD 5000, macOS 11) refuses every picture of a 320x180 stream."""
+    joined = _write_clip(tmp_path / "joined.nut", frames=150, gop=50, skip_video=5, size=(640, 360))
     with av.open(str(joined)) as c:
         keys = [p.is_keyframe for p in c.demux(video=0) if p.size]
     assert keys.index(True) == 45 and len(keys) == 145
@@ -732,7 +733,7 @@ def test_videotoolbox_on_a_real_mac_with_a_hole_in_the_stream(qapp, tmp_path, ca
     begins or ends; whole pictures that are missing an Apple M6 decodes around in silence).  It refused that
     picture and each of the 40, and the camera went to the software decoder for the rest of the connection:
     a MacBook after two minutes of sleep.  Now the decoder stays, and has the stream from the key picture on."""
-    holed = _write_clip(tmp_path / "holed.nut", frames=150, gop=50, cut_video=(60,))
+    holed = _write_clip(tmp_path / "holed.nut", frames=150, gop=50, cut_video=(60,), size=(640, 360))
     with av.open(str(holed)) as c:
         keys = [p.is_keyframe for p in c.demux(video=0) if p.size]
     assert len(keys) == 150 and [i for i, k in enumerate(keys) if k] == [0, 50, 100]
