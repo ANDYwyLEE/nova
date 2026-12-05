@@ -76,6 +76,12 @@ DEVICE_MEMORY_DECODERS = ("_v4l2m2m",)
 # refused 45 times on a MacBook Pro M6 (November 2026), more than MAX_DECODE_ERRORS: the decoder that works
 # was given up for the CPU's, and the user's cameras, 19 pictures before theirs, left 38 lines of errors in
 # the log at every connection.  An Intel Mac's decoder takes such packets in silence, HEVC's on both.
+# The same in the middle of a connection, where pictures are missing from the stream: a MacBook that had
+# slept for two minutes found its connection alive and a hole in it (FFmpeg: "RTP: bad cseq"), the decoder
+# refused each of the 30 pictures that followed, and the camera was decoded on the CPU from there on (17
+# pictures a second, a key picture every three seconds: December 2026).  A picture such a decoder refuses
+# after it has been delivering them is the first after a hole: it gets the stream again from the next
+# key picture on, and what comes before that is not shown to it.
 KEY_START_DECODERS = ("videotoolbox hwaccel",)
 # Decoders whose calls may never come back.  FFmpeg's V4L2 decoders wait for the device without a limit,
 # and a board's decoder that has no room for one more camera takes the packets it is given and answers
@@ -464,6 +470,7 @@ class _VideoDecode:
         self.last_err = ""       # the last rejection, for the give-up message
         self.wait_kf = False     # the decoder (re)starts at the next keyframe
         self.wait_until = None   # ... or at this time, when no packet is marked as one (KEY_START_DECODERS)
+        self.key_waits = 0       # such waits after a refusal, with no picture between two key pictures since
         self.headers = None      # parameter sets the decoder in use needs in its keyframes (else None)
         self.copies = False      # the decoder in use hands out device memory (DEVICE_MEMORY_DECODERS)
         self.guard = None        # the decoder in use is called through this (MAY_HANG_DECODERS), else None
@@ -649,6 +656,8 @@ class _VideoDecode:
         except av.error.FFmpegError as e:
             return self._rejected(packet, key, e)
         self.errors = 0
+        if not key:
+            self.key_waits = 0
         if frames:
             if self.is_hw and not self.got:
                 logging.info(f"[VideoWorker] 🚀 HW decoder: {self.name}")
@@ -661,6 +670,15 @@ class _VideoDecode:
         if self.errors == 1:
             self.t_rejected = time.time()
             logging.verbose(f"[VideoWorker] {self.name} rejected a video packet ({_short_err(e)}); skipped")
+        if (self.is_hw and self.got and not key and self.key_waits < GIVE_UP_KEYFRAMES
+                and self.name.endswith(KEY_START_DECODERS)):
+            # it was decoding this camera and refuses what follows a hole in the stream, picture by picture,
+            # until the next key picture (KEY_START_DECODERS): that is not a decoder to give up
+            self.key_waits += 1
+            self.wait_kf, self.wait_until = True, time.time() + max(GOP_UNKNOWN_S, 2 * self.w._gop_s())
+            logging.info(f"[VideoWorker] {self.name} refused a picture ({_short_err(e)}): pictures are missing "
+                         f"before it; it gets the stream again from the next key picture on")
+            return []
         if self.errors < MAX_DECODE_ERRORS:
             return []
         # FFmpeg said why at the first of them, not at the last ("Unsupported sw format: yuvj420p")

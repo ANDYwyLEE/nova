@@ -30,10 +30,12 @@ def _worker(url="file.mp4", accel=None, gpu=None, headless=True):
 
 
 def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv420p", size=(320, 180), fmt=None,
-                corrupt_video=(), corrupt_audio=(), gop=25, skip_video=0):
+                corrupt_video=(), corrupt_audio=(), gop=25, skip_video=0, cut_video=()):
     """H.264 (or another codec) + optional AAC, written with PyAV.  corrupt_*: 1-based packet numbers
     whose payload is replaced by garbage after encoding (a damaged packet as a camera might send).
     skip_video: the first video packets are left out (a stream joined between two key pictures).
+    cut_video: 1-based numbers of video packets of which only the first half arrives (a hole in the
+    stream begins or ends inside a picture).
     Use .nut: the mkv and mp4 muxers drop an H.264 packet they cannot parse."""
     w, h = size
     with av.open(str(path), "w", format=fmt) as out:
@@ -60,6 +62,10 @@ def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv4
                 bad = na in corrupt_audio
             if bad:
                 q = av.Packet(bytes(rng.integers(0, 256, 120, dtype=np.uint8)))
+                q.pts, q.dts, q.time_base, q.stream = p.pts, p.dts, p.time_base, p.stream
+                p = q
+            elif p.stream.type == "video" and nv in cut_video:
+                q = av.Packet(bytes(p)[:p.size // 2])
                 q.pts, q.dts, q.time_base, q.stream = p.pts, p.dts, p.time_base, p.stream
                 p = q
             out.mux(p)
@@ -353,6 +359,74 @@ def test_a_stream_that_marks_no_key_picture_reaches_videotoolbox_after_the_wait(
     dec.wait_until = time.time() - 0.1                    # GOP_UNKNOWN_S later
     assert [f.pts for f in dec.decode(_pkt(1))] == [1]
     assert [f.pts for f in dec.decode(_pkt(2))] == [2] and hw.fed == [1, 2] and dec.is_hw
+
+
+def test_videotoolbox_waits_for_a_key_picture_after_a_hole_in_the_stream(qapp, caplog):
+    """A MacBook that had slept for two minutes found its connection alive and pictures missing in it.
+    Apple Silicon's H.264 decoder refused the 30 that followed, one by one, and the camera was decoded on
+    the CPU from there on.  The first refusal is the hole: the stream again from the next key picture."""
+    state = {"whole": True}
+
+    def m6(pkt):
+        if pkt.is_keyframe:
+            state["whole"] = True
+        if not state["whole"]:
+            raise av.error.InvalidDataError(22, "hardware accelerator failed to decode picture")
+        return [_frame(pkt.pts)]
+
+    w = _worker(accel="videotoolbox")
+    hw = FakeCtx("h264", out=m6)
+    dec, _ = _decode(w, FakeCtx(), [(hw, "h264 + videotoolbox hwaccel", None)])
+    dec.open()
+    assert [f.pts for f in dec.decode(_pkt(0, key=True))] == [0]
+    assert [f.pts for f in dec.decode(_pkt(1))] == [1]
+    state["whole"] = False                                # pictures 2 to 9 never arrived
+    caplog.set_level(logging.INFO)
+    assert videoworker.MAX_DECODE_ERRORS < 45
+    for i in range(10, 55):                               # 45 more until the next key picture
+        assert dec.decode(_pkt(i)) == []
+    assert hw.fed == [0, 1, 10] and dec.is_hw and w._hw_fail is None       # one refusal, not 45
+    assert time.time() + videoworker.GOP_UNKNOWN_S - 2 < dec.wait_until
+    assert [f.pts for f in dec.decode(_pkt(55, key=True))] == [55]
+    assert [f.pts for f in dec.decode(_pkt(56))] == [56]
+    assert dec.is_hw and dec.key_waits == 0 and dec.errors == 0 and w._hw_fail is None
+    assert sum("refused a picture" in r.getMessage() for r in caplog.records) == 1
+
+    w = _worker(accel="cuda")                             # every other decoder: counted as before
+    hw = FakeCtx("h264_cuvid")
+    dec, _ = _decode(w, FakeCtx(), [(hw, "h264_cuvid", None)])
+    dec.open()
+    assert [f.pts for f in dec.decode(_pkt(0, key=True))] == [0]
+    hw.fail = True
+    for i in range(1, videoworker.MAX_DECODE_ERRORS):
+        assert dec.decode(_pkt(i)) == [] and dec.is_hw and not dec.wait_kf
+    assert len(hw.fed) == videoworker.MAX_DECODE_ERRORS
+
+
+def test_a_videotoolbox_decoder_that_refuses_everything_from_then_on_is_given_up(qapp):
+    """Not a hole: the decoder takes no picture any more, key pictures neither.  Three waits for a key
+    picture without one picture after it, and its refusals are counted as any decoder's."""
+    broken = []
+
+    def vt(pkt):
+        if broken:
+            raise av.error.InvalidDataError(22, "hardware accelerator failed to decode picture")
+        return [_frame(pkt.pts)]
+
+    w = _worker(accel="videotoolbox")
+    hw, sw = FakeCtx("h264", out=vt), FakeCtx()
+    dec, _ = _decode(w, sw, [(hw, "h264 + videotoolbox hwaccel", None)])
+    dec.open()
+    assert [f.pts for f in dec.decode(_pkt(0, key=True))] == [0]
+    broken.append(1)
+    pts, gops = 1, 0
+    while dec.is_hw and gops < 40:
+        for i in range(10):
+            dec.decode(_pkt(pts, key=(i == 9)))
+            pts += 1
+        gops += 1
+    assert not dec.is_hw and gops <= 7 and "in a row failed to decode" in w._hw_fail
+    assert dec.key_waits == videoworker.GIVE_UP_KEYFRAMES
 
 
 def test_software_decode_errors_end_the_connection(qapp):
@@ -650,6 +724,25 @@ def test_videotoolbox_on_a_real_mac_joined_between_two_key_pictures(qapp, tmp_pa
     assert w._hw_fail is None and w._session_frames >= 95
     assert _said(caplog, "First frame (h264 + videotoolbox hwaccel, HW) pix_fmt=nv12")
     assert not _said(caplog, "rejected a video packet") and not _said(caplog, "failed to decode")
+
+
+@pytest.mark.skipif(not os.environ.get("NOVA_TEST_MAC"), reason="set NOVA_TEST_MAC=1 on a Mac to test its VideoToolbox")
+def test_videotoolbox_on_a_real_mac_with_a_hole_in_the_stream(qapp, tmp_path, caplog):
+    """Half of one picture arrives, 40 pictures before the next key picture (where a hole in the stream
+    begins or ends; whole pictures that are missing an Apple M6 decodes around in silence).  It refused that
+    picture and each of the 40, and the camera went to the software decoder for the rest of the connection:
+    a MacBook after two minutes of sleep.  Now the decoder stays, and has the stream from the key picture on."""
+    holed = _write_clip(tmp_path / "holed.nut", frames=150, gop=50, cut_video=(60,))
+    with av.open(str(holed)) as c:
+        keys = [p.is_keyframe for p in c.demux(video=0) if p.size]
+    assert len(keys) == 150 and [i for i, k in enumerate(keys) if k] == [0, 50, 100]
+    caplog.set_level(logging.DEBUG)
+    w = _worker(str(holed), accel="videotoolbox")
+    with av.open(str(holed)) as c:
+        w._stream_loop(c, "clip")
+    assert w._hw_fail is None and w._session_frames >= 100
+    assert _said(caplog, "First frame (h264 + videotoolbox hwaccel, HW) pix_fmt=nv12")
+    assert not _said(caplog, "No working HW decoder") and not _said(caplog, "in a row failed to decode")
 
 
 # ---------------------------------------------------------------- watchdog
