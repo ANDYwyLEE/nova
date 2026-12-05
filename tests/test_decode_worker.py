@@ -30,7 +30,7 @@ def _worker(url="file.mp4", accel=None, gpu=None, headless=True):
 
 
 def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv420p", size=(320, 180), fmt=None,
-                corrupt_video=(), corrupt_audio=(), gop=25, skip_video=0, cut_video=()):
+                corrupt_video=(), corrupt_audio=(), gop=25, skip_video=0, cut_video=(), bframes=0):
     """H.264 (or another codec) + optional AAC, written with PyAV.  corrupt_*: 1-based packet numbers
     whose payload is replaced by garbage after encoding (a damaged packet as a camera might send).
     skip_video: the first video packets are left out (a stream joined between two key pictures).
@@ -42,7 +42,7 @@ def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv4
         v = out.add_stream(codec, rate=25)
         v.width, v.height, v.pix_fmt = w, h, pix_fmt
         if codec == "libx264":
-            v.codec_context.options = {"preset": "ultrafast", "g": str(gop)}
+            v.codec_context.options = {"preset": "ultrafast", "g": str(gop), **({"bf": str(bframes)} if bframes else {})}
         a = None
         if audio_s:
             a = out.add_stream("aac", rate=48000)
@@ -683,6 +683,46 @@ def test_rawvideo_with_accel_decodes_in_software(qapp, tmp_path):
     with c:
         w._stream_loop(c, "raw")
     assert w._session_frames == 10 and w._hw_fail
+
+
+class NoTimeYet:
+    """demux() as FFmpeg's RTSP reader gives the first video packets of a connection: the very first without
+    any time, the next ones (`first` in all, in a stream with B-frames) with a picture time and no decoding
+    time."""
+    def __init__(self, c, first):
+        self.c, self.first, self.streams = c, first, c.streams
+
+    def demux(self, *s):
+        for n, p in enumerate(self.c.demux(*s)):
+            if n < self.first and p.size:
+                p.dts = None
+                if n == 0:
+                    p.pts = None
+            yield p
+
+
+def test_a_video_packet_without_a_decoding_time_is_decoded(qapp, tmp_path):
+    """Every packet without a dts was left out, which was meant for the empty one at a file's end.  The first
+    video packet of an RTSP connection has no time at all, and it is the key picture on cameras that begin
+    their stream with one: the pictures up to the next key picture were lost at every connection.  A stream
+    with B-frames has no dts for its first packets, a .nut file with B-frames neither."""
+    plain = _write_clip(tmp_path / "plain.nut", frames=75, gop=75)           # one key picture, the first packet
+    w = _worker(str(plain))
+    with av.open(str(plain)) as c:
+        w._stream_loop(NoTimeYet(c, 1), "clip")
+    assert w._session_frames == 75 and w._hw_fail is None
+    w = _worker(str(plain))
+    with av.open(str(plain)) as c:
+        w._stream_loop(NoTimeYet(c, 3), "clip")
+    assert w._session_frames == 75 and w._hw_fail is None
+    b = _write_clip(tmp_path / "b.nut", frames=75, gop=75, bframes=3)
+    with av.open(str(b)) as c:
+        times = [(p.pts, p.dts) for p in c.demux(video=0) if p.size]
+    assert any(dts is None and pts is not None for pts, dts in times[:4])   # the container's own doing
+    w = _worker(str(b))
+    with av.open(str(b)) as c:
+        w._stream_loop(c, "clip")
+    assert w._session_frames >= 72                                           # the last ones wait in the decoder
 
 
 @pytest.mark.skipif(not os.getenv("NOVA_TEST_GPU"), reason="set NOVA_TEST_GPU=<index> to test NVDEC on that GPU")

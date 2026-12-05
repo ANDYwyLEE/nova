@@ -1556,7 +1556,13 @@ class VideoWorker(QThread):
         try:
             for packet in _in_time(container.demux(*streams), self._read_limit_s):
                 if not self.run_flag: break
-                if packet.dts is None: continue
+                if packet.dts is None and (packet.stream.type != 'video' or not packet.size):
+                    # The empty packet at a file's end; sound without a time.  A video packet goes on
+                    # whatever times it has: FFmpeg's RTSP reader gives the first one of a connection
+                    # none, and it is the key picture when the camera begins its stream with one; a
+                    # stream with B-frames has no decoding time for its first packets.  Left out, the
+                    # pictures up to the next key picture were lost.
+                    continue
                 now = time.monotonic()
 
                 if packet.stream.type == 'video':

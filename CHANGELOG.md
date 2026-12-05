@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-05 — The first packet of a connection is decoded
+
+Found on the MacBook Air of the entry below: an H.265 test clip that gave no picture at all, there and on the Linux machine alike. The loop that reads a camera left out every packet without a decoding time (`dts`). That was meant for the empty packet FFmpeg hands over at a file's end. It also met video packets that have a picture in them.
+
+- **The first video packet of an RTSP connection has no time at all.** FFmpeg's RTSP reader hands it over without `pts` and `dts`: seen on each of the six cameras asked (H.264 and H.265) and with a test server (mediamtx). On four of them (10 fps, a key picture every 2 s) that packet is the key picture the camera begins its stream with, 37 to 133 kB of it. Without it nothing can be made of the 19 pictures that follow: decoded by FFmpeg alone, the stream gave no picture before the next key picture, and 20 with the packet.
+- **What that was in Nova.** No later first picture: FFmpeg has read those two seconds by the time the stream is open, so the first picture came 0.02 to 0.04 s after the stream was known, before and now; it was the second key picture, and the two seconds before it were thrown away. A recording began that much later in the stream. With the same 14 seconds of running, the recording of such a camera now holds 131 and 125 pictures where it held 109 and 99, and 109 and 100 where it held 80 and 60 with `-e copy`, in order. The picture without a time is written at the clock's time, as `_Timeline` does for any picture without one.
+- **On the other two cameras the first packet is a picture that refers to one before it**, and the key picture is the second packet. The decoders leave such a picture out by themselves, as they do with a stream joined between two key pictures: nothing changed there (343 and 345 pictures recorded before and after on the 25 fps one, 271 and 269 on the 20 fps one).
+- **A stream with B-frames has no decoding time for its first packets** (three of them with x264's `bf=3` through the RTSP reader, the key picture among them), and neither has a `.nut` or Matroska file written with B-frames. A file of 75 pictures with one key picture showed nothing; it shows 73 now (the last two wait in the decoder at the file's end).
+- **Sound without a time and the empty packet are left out as before.**
+- **Run with** the software decoders, NVIDIA's (`cuda`), Quick Sync on the UHD 770, VideoToolbox on the MacBook Air (macOS 11) and VA-API on the Celeron mini PC, each with cameras of both kinds; the connection fault tests against the test server; the tests on Linux and on two Intel Macs. Not run: the Raspberry Pis' decoders and Windows' (the machines were off).
+
 ## 2026-12-05 — A MacBook Air of 2013 and a Celeron mini PC: the install guide on macOS 11, and what else they showed
 
 Two machines new to Nova, installed with the guide's lines as they are written: a MacBook Air of 2013 (Core i7-4650U, Intel HD Graphics 5000, macOS 11.7.11, the last it takes; MacPorts) and a mini PC with a Celeron J4125 (UHD Graphics 600, Ubuntu 26.04, a GNOME login on Wayland with two 3440x1440 monitors).
