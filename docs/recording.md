@@ -41,7 +41,7 @@ videos/<camera name>/.nova-recording.lock        held by the process that record
 
 ## Why fragmented MP4
 
-Segments are written with `movflags +frag_keyframe+empty_moov`: the index is written per fragment (every keyframe, 2 s by default) instead of once at the end. If the process is killed or the machine loses power, everything up to the last complete fragment plays, and the next start keeps that file as `YYYYMMDD_HHMM_recovered.mp4` (named after its last write) instead of overwriting it; only the current fragment and up to ~32 KB of buffered data are lost. VLC, ffmpeg, browsers and current players handle fragmented MP4; a very old player that needs a classic index can be served with
+Segments are written with `movflags +frag_keyframe+empty_moov`: the index is written per fragment (every key picture, 2 s on most cameras) instead of once at the end, and each fragment is handed to the system as soon as it is complete (`flush_packets 1`; without it FFmpeg holds up to 512 KiB, which is two seconds of a busy camera and minutes of a quiet one: an H.265 camera at night sends 5 KB a second). If Nova is killed or crashes, everything up to the last complete fragment plays, and the next start keeps that file as `YYYYMMDD_HHMM_recovered.mp4` (named after its last write) instead of overwriting it: only the current fragment is lost (killed 25 s after its start, a segment kept 24 s with `-e copy` and 22 s encoded). If the machine loses power, what the system had not yet written to the disk is lost as well: Linux writes it within about half a minute. VLC, ffmpeg, browsers and current players handle fragmented MP4; a very old player that needs a classic index can be served with
 
 ```bash
 ffmpeg -i 20261011_1500_1530.mp4 -c copy -movflags +faststart classic.mp4

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-06 — A crash kept nothing of a quiet camera's segment
+
+The recording page said that a killed Nova or a power cut leaves everything up to the last complete fragment of the segment being written, "and up to ~32 KB of buffered data" lost. Tried with `kill -9` (on Windows `taskkill /F`) on the test bench this evening: on the Intel laptop the H.265 camera's segment, recorded with `-e copy` for 30 s, was 32 bytes on disk when the process died, and nothing of it was kept.
+
+- **FFmpeg handed a file to the system per 256 to 512 KiB**, not per fragment: the fragments were complete, but in FFmpeg's buffer. At 2 Mbit/s that is two seconds, which is why the test server never showed it; that camera sends 5 KB a second at night (H.265, a still scene), so 512 KiB is nearly two minutes, and on raptor too its segment stayed at 32 bytes for 24 s. Each fragment is now handed on as soon as it is complete (`flush_packets 1` with fragmented MP4, unless `--ffmpeg` sets `flush_packets` or `movflags` without fragments); the muxer holds a fragment's packets until the next key picture, so that is one write per fragment, every two seconds on most cameras. The same camera's file now grows by a fragment every two seconds.
+- **Measured with the test server** (2 Mbit/s, killed 25 s after the start, started again): kept 24 s with `-e copy` (23 before) and 22 s encoded (21 before); the laptop's camera at night, killed after 30 s: 750 pictures kept (30 s), where nothing was kept before. A power cut also loses what the system had not yet written to the disk (Linux: within about half a minute); [Recording](docs/recording.md#why-fragmented-mp4) now says that instead of the 32 KB.
+- **Two tests** copy the file being written, as a crash leaves it, and read it: 30 of 35 pictures with a key picture every 10, copied and encoded; a segment written with `+faststart` is not flushed.
+
 ## 2026-12-06 — Keeping the computer awake on KDE, Xfce and MATE
 
 The entry of 2026-12-05 below was seen on macOS, Windows, Cinnamon and GNOME. KDE, Xfce and MATE had not been run, nor had any Linux desktop been left alone until its automatic suspend was due. Virtual machines (Ubuntu 26.04 with each desktop, suspend after a minute of no input, a test camera on the host) were left alone that way, with a camera recording, after it stopped and after its process was killed.

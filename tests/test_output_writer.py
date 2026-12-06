@@ -64,3 +64,30 @@ def test_an_unusable_probe_lock_does_not_cost_the_hardware_encoder(monkeypatch, 
     assert fresh_manager.get_encoder("cuda", None, "hevc", {}, ("hevc",)) == "h264_nvenc"
     assert len(attempts) == 1                                  # given up on after the first timeout
     assert len([r for r in caplog.records if "probe lock" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize("movflags", [None, "+faststart"])
+def test_an_encoded_segment_is_on_disk_fragment_by_fragment(tmp_path, fresh_manager, movflags):
+    """What a kill -9 leaves of an encoded segment: each fragment before the last key picture (FFmpeg handed
+    a file to the system per 256 to 512 KiB).  A segment the user asked to be written whole (+faststart) has
+    no fragments and is not flushed."""
+    import shutil
+    from fractions import Fraction
+
+    import av
+    import numpy as np
+    out = tmp_path / "out.mp4"
+    w = avwriter.AVWriter(None, path=str(out), width=320, height=180, fps=25, encoder="libx264", audio_enable=False,
+                          enc_v_opts={"preset": "ultrafast", "tune": "zerolatency", "g": "10"},
+                          mux_opts={"movflags": movflags} if movflags else None)
+    assert ("flush_packets" in w._container_opts) == (movflags is None)
+    for i in range(35):
+        f = av.VideoFrame.from_ndarray(np.full((180, 320, 3), (i * 7) % 256, np.uint8), format="rgb24")
+        f.pts, f.time_base = i, Fraction(1, 25)
+        w.write_video(f)
+    left = tmp_path / "left.mp4"
+    shutil.copyfile(out, left)                      # the file as a crash would leave it now
+    w.close()
+    if movflags is None:
+        with av.open(str(left)) as c:
+            assert sum(1 for _ in c.decode(video=0)) == 30

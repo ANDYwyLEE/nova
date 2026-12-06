@@ -774,6 +774,13 @@ class AVWriter:
         # crash-safe MP4: fragments are complete on disk even if the process dies mid-segment
         if fmt in ("mp4", "mov") and 'movflags' not in self.mux_opts:
             self.mux_opts['movflags'] = '+frag_keyframe+empty_moov'
+        # ... and on disk as each is complete: FFmpeg hands a file to the system per 256 to 512 KiB, which
+        # at the 5 KB a second of an H.265 camera at night was all of a segment so far (a kill -9 after 30 s
+        # left 32 bytes; 2026-12-06).  The muxer keeps a fragment's packets until the next key picture, so
+        # flushing after each packet is one write per fragment.
+        if ("frag" in str(self.mux_opts.get('movflags', '')) and 'flush_packets' not in self.mux_opts
+                and ("://" not in str(self.path) or str(self.path).startswith("file:"))):
+            self.mux_opts['flush_packets'] = '1'
 
         self._container_opts = _build_conn_options(fmt, self.mux_opts, self.path)
         self.timeout = _net_timeouts(self.path)

@@ -5,6 +5,7 @@ import glob
 import logging
 import os
 import queue
+import shutil
 import signal
 import subprocess
 import sys
@@ -166,6 +167,24 @@ def test_a_camera_s_packets_reach_the_file_as_they_are(tmp_path, bf, movflags):
     if bf == "2":
         assert any(pts != dts for _, _, dts, pts in f.packets)      # the pictures keep their order of showing
         assert sorted(pts for _, _, _, pts in f.packets) != [pts for _, _, _, pts in f.packets]
+
+
+def test_each_fragment_is_on_disk_as_it_is_complete(tmp_path):
+    """What a kill -9 or a crash leaves of the segment being written: every fragment before the last key
+    picture.  FFmpeg handed a file to the system per 256 to 512 KiB, which at the 5 KB a second of a camera at
+    night was nothing at all after 30 s (2026-12-06)."""
+    cam, pkts = packets(camera_file(tmp_path, n=60))       # a key picture every GOP = 10 pictures
+    out = tmp_path / "out.mp4"
+    w = copy_writer(out, pkts[0])
+    for p in pkts[:35]:
+        w.write_packet(p)
+    left = tmp_path / "left.mp4"
+    shutil.copyfile(out, left)                              # the file as it is now, as a crash would leave it
+    for p in pkts[35:]:
+        w.write_packet(p)
+    w.close()
+    assert read(left).frames == 30                          # the key picture at 30 completed the third fragment
+    assert read(out).frames == 60
 
 
 def test_no_codec_is_opened_for_a_copied_stream(tmp_path):
