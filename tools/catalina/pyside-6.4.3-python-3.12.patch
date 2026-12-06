@@ -1,0 +1,1226 @@
+PySide 6.4.3 on Python 3.12: Qt's own fixes, backported to the two runtime libraries (libshiboken6, libpyside6)
+and to the Python files libshiboken6 carries in it (shibokensupport).  For macOS 10.15 Catalina, where Qt 6.4 is
+the last Qt that runs and Python 3.12 is the oldest Python Nova and PyAV take: tools/catalina/macos-catalina.sh.
+
+Applies with `patch -p1` to Qt's source tarball pyside-setup-everywhere-src-6.4.3.tar.xz (download.qt.io,
+sha256 ab344f369eb949354f1069ce24962be5a5f03b93b27da081e3a01e5bc3581d4e) and to the tag v6.4.3 of
+https://code.qt.io/pyside/pyside-setup.  Everything below is Qt's code, under Qt for Python's licences
+(LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only, as the files themselves say); taken from these commits of
+pyside-setup (branch 6.6, which runs on Python 3.12), in this order, the parts in the runtime libraries only:
+
+  edfd9a5ad  Python 3.12: Fix the structure of class property
+  ff40e7484  Python 3.12: Fix the type generation intermediately
+  72437fdae  Support running PySide on Python 3.12
+  1975949af  Adapt UNICODE structures to Python 3.12
+  350a8c08a  shiboken: Get rid of tp_dict in general
+  277177b8a  shiboken: Get rid of tp_dict in general, amended
+  ab3125f61  Fix crash when running a limited API build of 3.9 in 3.12
+  d90348de1  Support running PySide on Python 3.12, cleanup
+  c0b74a794  Signature: Move all initialization into InitSignatureStrings
+  8adc38c47  pytest: Fix a small glitch in _mod_uses_pyside
+  1b9c1fcb4  Fix feature switching to work with unittest.mock.patch.dict
+  e07ef1ded  Support running PySide on Python 3.12, extension bug
+
+and, where 6.4.3's code differs from 6.6's: _PepRuntimeVersion() as 6.6 defines it, and PepType_GetDict() in
+place of tp_dict at the eight places 6.4.3 still reads it (sbkenum.cpp, signature_helper.cpp), as 6.6 does
+everywhere.  The modules of the PySide6 6.4.3 wheels (QtCore.abi3.so, ...) are used as they are.
+
+diff --git a/sources/pyside6/libpyside/class_property.cpp b/sources/pyside6/libpyside/class_property.cpp
+index c255ef1e9..8984c1d3e 100644
+--- a/sources/pyside6/libpyside/class_property.cpp
++++ b/sources/pyside6/libpyside/class_property.cpp
+@@ -68,6 +68,8 @@ PyTypeObject *PyClassProperty_TypeF()
+     if (type == nullptr) {
+         // Provide the same `tp_getset`, which is not inherited.
+         PyClassProperty_slots[0].pfunc = PyProperty_Type.tp_getset;
++        if (_PepRuntimeVersion() >= 0x030A00)
++            PyClassProperty_spec.basicsize = sizeof(propertyobject310);
+         type = SbkType_FromSpec(&PyClassProperty_spec);
+     }
+     return type;
+diff --git a/sources/pyside6/libpyside/class_property.h b/sources/pyside6/libpyside/class_property.h
+index 10378294e..d7678432e 100644
+--- a/sources/pyside6/libpyside/class_property.h
++++ b/sources/pyside6/libpyside/class_property.h
+@@ -9,14 +9,26 @@
+ 
+ extern "C" {
+ 
+-typedef struct {
++struct propertyobject {
+     PyObject_HEAD
+     PyObject *prop_get;
+     PyObject *prop_set;
+     PyObject *prop_del;
+     PyObject *prop_doc;
+     int getter_doc;
+-} propertyobject;
++};
++
++struct propertyobject310 {
++    PyObject_HEAD
++    PyObject *prop_get;
++    PyObject *prop_set;
++    PyObject *prop_del;
++    PyObject *prop_doc;
++    // Note: This is a problem with Limited API: We have no direct access.
++    //       You need to pick it from runtime info.
++    PyObject *prop_name;
++    int getter_doc;
++};
+ 
+ PYSIDE_API PyTypeObject *PyClassProperty_TypeF();
+ 
+diff --git a/sources/pyside6/libpyside/dynamicqmetaobject.cpp b/sources/pyside6/libpyside/dynamicqmetaobject.cpp
+index a3a16b6a0..41a1c6069 100644
+--- a/sources/pyside6/libpyside/dynamicqmetaobject.cpp
++++ b/sources/pyside6/libpyside/dynamicqmetaobject.cpp
+@@ -581,7 +581,8 @@ void MetaObjectBuilderPrivate::parsePythonType(PyTypeObject *type)
+     // Leave the properties to be registered after signals because they may depend on
+     // notify signals.
+     for (PyTypeObject *baseType : basesToCheck) {
+-        PyObject *attrs = baseType->tp_dict;
++        AutoDecRef tpDict(PepType_GetDict(baseType));
++        PyObject *attrs = tpDict.object();
+         PyObject *key = nullptr;
+         PyObject *value = nullptr;
+         Py_ssize_t pos = 0;
+@@ -613,7 +614,8 @@ void MetaObjectBuilderPrivate::parsePythonType(PyTypeObject *type)
+     // Signals and slots should be separated, unless the types are modified, later.
+     // We check for this using "is_sorted()". Sorting no longer happens at all.
+     for (PyTypeObject *baseType : basesToCheck) {
+-        PyObject *attrs = baseType->tp_dict;
++        AutoDecRef tpDict(PepType_GetDict(baseType));
++        PyObject *attrs = tpDict.object();
+         PyObject *key = nullptr;
+         PyObject *value = nullptr;
+         Py_ssize_t pos = 0;
+diff --git a/sources/pyside6/libpyside/feature_select.cpp b/sources/pyside6/libpyside/feature_select.cpp
+index 9cb2d8fc2..8a6d4a393 100644
+--- a/sources/pyside6/libpyside/feature_select.cpp
++++ b/sources/pyside6/libpyside/feature_select.cpp
+@@ -162,7 +162,7 @@ static bool replaceClassDict(PyTypeObject *type)
+      * This is mandatory for all type dicts when they are touched.
+      */
+     ensureNewDictType();
+-    auto *dict = type->tp_dict;
++    AutoDecRef dict(PepType_GetDict(type));
+     auto *ob_ndt = reinterpret_cast<PyObject *>(new_dict_type);
+     auto *new_dict = PyObject_CallObject(ob_ndt, nullptr);
+     if (new_dict == nullptr || PyDict_Update(new_dict, dict) < 0)
+@@ -173,8 +173,8 @@ static bool replaceClassDict(PyTypeObject *type)
+     setNextDict(new_dict, new_dict);
+     // We have now an exact copy of the dict with a new type.
+     // Replace `__dict__` which usually has refcount 1 (but see cyclic_test.py)
+-    Py_DECREF(type->tp_dict);
+-    type->tp_dict = new_dict;
++    Py_DECREF(PepType_GetDict(type));
++    PepType_SetDict(type, new_dict);
+     return true;
+ }
+ 
+@@ -184,7 +184,7 @@ static bool addNewDict(PyTypeObject *type, int select_id)
+      * Add a new dict to the ring and set it as `type->tp_dict`.
+      * A 'false' return is fatal.
+      */
+-    auto *dict = type->tp_dict;
++    AutoDecRef dict(PepType_GetDict(type));
+     auto *ob_ndt = reinterpret_cast<PyObject *>(new_dict_type);
+     auto *new_dict = PyObject_CallObject(ob_ndt, nullptr);
+     if (new_dict == nullptr)
+@@ -194,7 +194,7 @@ static bool addNewDict(PyTypeObject *type, int select_id)
+     auto next_dict = nextInCircle(dict);
+     setNextDict(dict, new_dict);
+     setNextDict(new_dict, next_dict);
+-    type->tp_dict = new_dict;
++    PepType_SetDict(type, new_dict);
+     return true;
+ }
+ 
+@@ -204,18 +204,19 @@ static inline bool moveToFeatureSet(PyTypeObject *type, int select_id)
+      * Rotate the ring to the given `select_id` and return `true`.
+      * If not found, stay at the current position and return `false`.
+      */
+-    auto *initial_dict = type->tp_dict;
++    AutoDecRef tpDict(PepType_GetDict(type));
++    auto *initial_dict = tpDict.object();
+     auto *dict = initial_dict;
+     do {
+         int current_id = getSelectId(dict);
+         // This works because small numbers are singleton objects.
+         if (current_id == select_id) {
+-            type->tp_dict = dict;
++            PepType_SetDict(type, dict);
+             return true;
+         }
+         dict = nextInCircle(dict);
+     } while (dict != initial_dict);
+-    type->tp_dict = initial_dict;
++    PepType_SetDict(type, initial_dict);
+     return false;
+ }
+ 
+@@ -234,8 +235,7 @@ static bool createNewFeatureSet(PyTypeObject *type, int select_id)
+     Q_UNUSED(ok);
+     assert(ok);
+ 
+-    AutoDecRef prev_dict(type->tp_dict);
+-    Py_INCREF(prev_dict);   // keep the first ref unchanged
++    AutoDecRef prev_dict(PepType_GetDict(type));
+     if (!addNewDict(type, select_id))
+         return false;
+     int id = select_id;
+@@ -245,13 +245,14 @@ static bool createNewFeatureSet(PyTypeObject *type, int select_id)
+     for (int idx = id; *proc != nullptr; ++proc, idx >>= 1) {
+         if (idx & 1) {
+             // clear the tp_dict that will get new content
+-            PyDict_Clear(type->tp_dict);
++            AutoDecRef tpDict(PepType_GetDict(type));
++            PyDict_Clear(tpDict);
+             // let the proc re-fill the tp_dict
+             if (!(*proc)(type, prev_dict, id))
+                 return false;
+             // if there is still a step, prepare `prev_dict`
+             if (idx >> 1) {
+-                prev_dict.reset(PyDict_Copy(type->tp_dict));
++                prev_dict.reset(PyDict_Copy(tpDict.object()));
+                 if (prev_dict.isNull())
+                     return false;
+             }
+@@ -266,7 +267,9 @@ static inline void SelectFeatureSetSubtype(PyTypeObject *type, int select_id)
+      * This is the selector for one sublass. We need to call this for
+      * every subclass until no more subclasses or reaching the wanted id.
+      */
+-    if (Py_TYPE(type->tp_dict) == Py_TYPE(PyType_Type.tp_dict)) {
++    static const auto *pyTypeType_tp_dict = PepType_GetDict(&PyType_Type);
++    AutoDecRef tpDict(PepType_GetDict(type));
++    if (Py_TYPE(tpDict.object()) == Py_TYPE(pyTypeType_tp_dict)) {
+         // On first touch, we initialize the dynamic naming.
+         // The dict type will be replaced after the first call.
+         if (!replaceClassDict(type)) {
+@@ -320,7 +323,9 @@ static inline void SelectFeatureSet(PyTypeObject *type)
+      * Generated functions call this directly.
+      * Shiboken will assign it via a public hook of `basewrapper.cpp`.
+      */
+-    if (Py_TYPE(type->tp_dict) == Py_TYPE(PyType_Type.tp_dict)) {
++    static const auto *pyTypeType_tp_dict = PepType_GetDict(&PyType_Type);
++    AutoDecRef tpDict(PepType_GetDict(type));
++    if (Py_TYPE(tpDict.object()) == Py_TYPE(pyTypeType_tp_dict)) {
+         // We initialize the dynamic features by using our own dict type.
+         if (!replaceClassDict(type)) {
+             Py_FatalError("failed to replace class dict!");
+@@ -454,7 +459,8 @@ static PyObject *methodWithNewName(PyTypeObject *type,
+ static bool feature_01_addLowerNames(PyTypeObject *type, PyObject *prev_dict, int /* id */)
+ {
+     PyMethodDef *meth = type->tp_methods;
+-    PyObject *lower_dict = type->tp_dict;
++    AutoDecRef tpDict(PepType_GetDict(type));
++    PyObject *lower_dict = tpDict.object();
+ 
+     // PYSIDE-1702: A user-defined class in Python has no internal method list.
+     //              We are not going to change anything.
+@@ -630,7 +636,8 @@ static bool feature_02_true_property(PyTypeObject *type, PyObject *prev_dict, in
+      */
+ 
+     PyMethodDef *meth = type->tp_methods;
+-    PyObject *prop_dict = type->tp_dict;
++    AutoDecRef tpDict(PepType_GetDict(type));
++    PyObject *prop_dict = tpDict.object();
+ 
+     // The empty `tp_dict` gets populated by the previous dict.
+     if (PyDict_Update(prop_dict, prev_dict) < 0)
+@@ -744,11 +751,11 @@ static bool patch_property_impl()
+     // Turn `__doc__` into a computed attribute without changing writability.
+     auto gsp = property_getset;
+     auto *type = &PyProperty_Type;
+-    auto *dict = type->tp_dict;
++    AutoDecRef dict(PepType_GetDict(type));
+     AutoDecRef descr(PyDescr_NewGetSet(type, gsp));
+     if (descr.isNull())
+         return false;
+-    if (PyDict_SetItemString(dict, gsp->name, descr) < 0)
++    if (PyDict_SetItemString(dict.object(), gsp->name, descr) < 0)
+         return false;
+     return true;
+ }
+@@ -763,7 +770,8 @@ static bool patch_property_impl()
+ #define SIMILAR_FEATURE(xx)  \
+ static bool feature_##xx##_addDummyNames(PyTypeObject *type, PyObject *prev_dict, int /* id */) \
+ { \
+-    PyObject *dict = type->tp_dict; \
++    AutoDecRef tpDict(PepType_GetDict(type)); \
++    PyObject *dict = tpDict.object(); \
+     if (PyDict_Update(dict, prev_dict) < 0) \
+         return false; \
+     if (PyDict_SetItemString(dict, "fake_feature_" #xx, Py_None) < 0) \
+diff --git a/sources/pyside6/libpyside/pysideproperty.cpp b/sources/pyside6/libpyside/pysideproperty.cpp
+index 4bc5f5b16..809375956 100644
+--- a/sources/pyside6/libpyside/pysideproperty.cpp
++++ b/sources/pyside6/libpyside/pysideproperty.cpp
+@@ -444,8 +444,8 @@ namespace {
+ 
+ static PyObject *getFromType(PyTypeObject *type, PyObject *name)
+ {
+-    PyObject *attr = nullptr;
+-    attr = PyDict_GetItem(type->tp_dict, name);
++    AutoDecRef tpDict(PepType_GetDict(type));
++    auto *attr = PyDict_GetItem(tpDict.object(), name);
+     if (!attr) {
+         PyObject *bases = type->tp_bases;
+         int size = PyTuple_GET_SIZE(bases);
+diff --git a/sources/pyside6/libpyside/pysidesignal.cpp b/sources/pyside6/libpyside/pysidesignal.cpp
+index 03945c0d1..b4b727aa3 100644
+--- a/sources/pyside6/libpyside/pysidesignal.cpp
++++ b/sources/pyside6/libpyside/pysidesignal.cpp
+@@ -773,7 +773,8 @@ static PyObject *_getHomonymousMethod(PySideSignalInstance *inst)
+ 
+     for (idx = 0; idx < n; idx++) {
+         auto *sub_type = reinterpret_cast<PyTypeObject *>(PyTuple_GET_ITEM(mro, idx));
+-        auto *hom = PyDict_GetItem(sub_type->tp_dict, name);
++        Shiboken::AutoDecRef tpDict(PepType_GetDict(sub_type));
++        auto *hom = PyDict_GetItem(tpDict, name);
+         PyObject *realFunc{};
+         if (hom && PyCallable_Check(hom) && (realFunc = _getRealCallable(hom)))
+             return realFunc;
+@@ -881,8 +882,8 @@ void updateSourceObject(PyObject *source)
+         Py_ssize_t pos = 0;
+         PyObject *key, *value;
+         auto *type = reinterpret_cast<PyTypeObject *>(mroItem.object());
+-
+-        while (PyDict_Next(type->tp_dict, &pos, &key, &value)) {
++        Shiboken::AutoDecRef tpDict(PepType_GetDict(type));
++        while (PyDict_Next(tpDict, &pos, &key, &value)) {
+             if (PyObject_TypeCheck(value, PySideSignal_TypeF())) {
+                 // PYSIDE-1751: We only insert an instance into the instance dict, if a signal
+                 //              of the same name is in the mro. This is the equivalent action
+@@ -1088,7 +1089,8 @@ static typename T::value_type join(T t, const char *sep)
+ 
+ static void _addSignalToWrapper(PyTypeObject *wrapperType, const char *signalName, PySideSignal *signal)
+ {
+-    auto typeDict = wrapperType->tp_dict;
++    Shiboken::AutoDecRef tpDict(PepType_GetDict(wrapperType));
++    auto typeDict = tpDict.object();
+     PyObject *homonymousMethod;
+     if ((homonymousMethod = PyDict_GetItemString(typeDict, signalName))) {
+         Py_INCREF(homonymousMethod);
+diff --git a/sources/shiboken6/libshiboken/CMakeLists.txt b/sources/shiboken6/libshiboken/CMakeLists.txt
+index 074464a1c..bf0cdc4be 100644
+--- a/sources/shiboken6/libshiboken/CMakeLists.txt
++++ b/sources/shiboken6/libshiboken/CMakeLists.txt
+@@ -87,6 +87,10 @@ signature/signature_extend.cpp
+ signature/signature_helper.cpp
+ )
+ 
++# This is needed to let the header obey a variable in "pep384impl.h".
++# Note: This must be set on the cpp file!
++set_property(SOURCE "pep384impl.cpp" PROPERTY SKIP_UNITY_BUILD_INCLUSION ON)
++
+ add_library(libshiboken SHARED ${libshiboken_SRC})
+ add_library(Shiboken6::libshiboken ALIAS libshiboken)
+ 
+diff --git a/sources/shiboken6/libshiboken/basewrapper.cpp b/sources/shiboken6/libshiboken/basewrapper.cpp
+index 0d99d7bf4..1c9f51d0d 100644
+--- a/sources/shiboken6/libshiboken/basewrapper.cpp
++++ b/sources/shiboken6/libshiboken/basewrapper.cpp
+@@ -110,7 +110,8 @@ type_set_doc(PyTypeObject *type, PyObject *value, void * /* context */)
+     if (!check_set_special_type_attr(type, value, "__doc__"))
+         return -1;
+     PyType_Modified(type);
+-    return PyDict_SetItem(type->tp_dict, Shiboken::PyMagicName::doc(), value);
++    Shiboken::AutoDecRef tpDict(PepType_GetDict(type));
++    return PyDict_SetItem(tpDict.object(), Shiboken::PyMagicName::doc(), value);
+ }
+ 
+ // PYSIDE-908: The function PyType_Modified does not work in PySide, so we need to
+@@ -235,8 +236,14 @@ static const char *SbkObject_SignatureStrings[] = {
+ 
+ PyTypeObject *SbkObject_TypeF(void)
+ {
++    // PYSIDE-2230: When creating this type, we cannot easily handle the metaclass.
++    //              In versions < Python 3.12, the metaclass can only be set
++    //              indirectly by a base which has that metaclass.
++    //              But before 3.12 is the minimum version, we cannot use the new
++    //              function, although we would need this for 3.12 :-D
++    //              We do a special patching here that is triggered through Py_None.
+     static auto *type = SbkType_FromSpec_BMDWB(&SbkObject_Type_spec,
+-                                               nullptr,     // bases
++                                               Py_None,     // bases, special flag!
+                                                SbkObjectType_TypeF(),
+                                                offsetof(SbkObject, ob_dict),
+                                                offsetof(SbkObject, weakreflist),
+@@ -924,8 +931,16 @@ introduceWrapperType(PyObject *enclosingObject,
+     setDestructorFunction(type, cppObjDtor);
+     auto *ob_type = reinterpret_cast<PyObject *>(type);
+ 
+-    if (wrapperFlags & InnerClass)
++    if (wrapperFlags & InnerClass) {
++        // PYSIDE-2230: Instead of tp_dict, use the enclosing type.
++        //              This stays interface compatible.
++        if (PyType_Check(enclosingObject)) {
++            AutoDecRef tpDict(PepType_GetDict(reinterpret_cast<PyTypeObject *>(enclosingObject)));
++            return PyDict_SetItemString(tpDict, typeName, ob_type) == 0 ? type : nullptr;
++        }
++        assert(PyDict_Check(enclosingObject));
+         return PyDict_SetItemString(enclosingObject, typeName, ob_type) == 0 ? type : nullptr;
++    }
+ 
+     // PyModule_AddObject steals type's reference.
+     Py_INCREF(ob_type);
+diff --git a/sources/shiboken6/libshiboken/bindingmanager.cpp b/sources/shiboken6/libshiboken/bindingmanager.cpp
+index 2698de724..3ad161534 100644
+--- a/sources/shiboken6/libshiboken/bindingmanager.cpp
++++ b/sources/shiboken6/libshiboken/bindingmanager.cpp
+@@ -328,8 +328,10 @@ PyObject *BindingManager::getOverride(const void *cptr,
+         // The last class in the mro (size - 1) is the base Python object class which should not be tested also.
+         for (int idx = 1; idx < size - 1; ++idx) {
+             auto *parent = reinterpret_cast<PyTypeObject *>(PyTuple_GET_ITEM(mro, idx));
+-            if (parent->tp_dict) {
+-                defaultMethod = PyDict_GetItem(parent->tp_dict, pyMethodName);
++            AutoDecRef tpDict(PepType_GetDict(parent));
++            auto *parentDict = tpDict.object();
++            if (parentDict) {
++                defaultMethod = PyDict_GetItem(parentDict, pyMethodName);
+                 if (defaultMethod) {
+                     defaultFound = true;
+                     if (function != defaultMethod)
+diff --git a/sources/shiboken6/libshiboken/pep384impl.cpp b/sources/shiboken6/libshiboken/pep384impl.cpp
+index 6580caad4..58f67dc55 100644
+--- a/sources/shiboken6/libshiboken/pep384impl.cpp
++++ b/sources/shiboken6/libshiboken/pep384impl.cpp
+@@ -1,6 +1,8 @@
+-// Copyright (C) 2018 The Qt Company Ltd.
++// Copyright (C) 2023 The Qt Company Ltd.
+ // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+ 
++#define PEP384_INTERN
++
+ #include "sbkpython.h"
+ #include "autodecref.h"
+ #include "sbkstaticstrings.h"
+@@ -117,6 +119,8 @@ check_PyTypeObject_valid()
+     PyObject *d = PyObject_GetAttr(obtype, Shiboken::PyMagicName::dictoffset());
+     long probe_tp_dictoffset = PyLong_AsLong(d);
+     PyObject *probe_tp_mro = PyObject_GetAttr(obtype, Shiboken::PyMagicName::mro());
++    Shiboken::AutoDecRef tpDict(PepType_GetDict(check));
++    auto *checkDict = tpDict.object();
+     if (false
+         || strcmp(probe_tp_name, check->tp_name) != 0
+         || probe_tp_basicsize       != check->tp_basicsize
+@@ -133,8 +137,8 @@ check_PyTypeObject_valid()
+         || probe_tp_methods         != check->tp_methods
+         || probe_tp_getset          != check->tp_getset
+         || probe_tp_base            != typetype->tp_base
+-        || !PyDict_Check(check->tp_dict)
+-        || !PyDict_GetItemString(check->tp_dict, "dummy")
++        || !PyDict_Check(checkDict)
++        || !PyDict_GetItemString(checkDict, "dummy")
+         || probe_tp_descr_get       != check->tp_descr_get
+         || probe_tp_descr_set       != check->tp_descr_set
+         || probe_tp_dictoffset      != typetype->tp_dictoffset
+@@ -179,7 +183,7 @@ static PyObject *
+ find_name_in_mro(PyTypeObject *type, PyObject *name, int *error)
+ {
+     Py_ssize_t i, n;
+-    PyObject *mro, *res, *base, *dict;
++    PyObject *mro, *res, *base;
+ 
+     /* Look in tp_dict of types in MRO */
+     mro = type->tp_mro;
+@@ -193,9 +197,10 @@ find_name_in_mro(PyTypeObject *type, PyObject *name, int *error)
+     for (i = 0; i < n; i++) {
+         base = PyTuple_GET_ITEM(mro, i);
+         assert(PyType_Check(base));
+-        dict = ((PyTypeObject *)base)->tp_dict;
+-        assert(dict && PyDict_Check(dict));
+-        res = PyDict_GetItem(dict, name);
++        auto *type = reinterpret_cast<PyTypeObject *>(base);
++        Shiboken::AutoDecRef dict(PepType_GetDict(type));
++        assert(!dict.isNull() && PyDict_Check(dict.object()));
++        res = PyDict_GetItem(dict.object(), name);
+         if (res != nullptr)
+             break;
+         if (PyErr_Occurred()) {
+@@ -251,7 +256,7 @@ _PepType_Lookup(PyTypeObject *type, PyObject *name)
+ // structs and macros modelled after their equivalents in
+ // cpython/Include/cpython/unicodeobject.h
+ 
+-struct PepASCIIObject
++struct PepASCIIObject // since 3.12
+ {
+     PyObject_HEAD
+     Py_ssize_t length;          /* Number of code points in the string */
+@@ -264,18 +269,29 @@ struct PepASCIIObject
+         unsigned int ready:1;
+         unsigned int :24;
+     } state;
++};
++
++struct PepASCIIObject_311 : public PepASCIIObject
++{
+     wchar_t *wstr;              /* wchar_t representation (null-terminated) */
+ };
+ 
+-struct PepCompactUnicodeObject
++struct PepCompactUnicodeObject // since 3.12
+ {
+     PepASCIIObject _base;
+     Py_ssize_t utf8_length;
+     char *utf8;                 /* UTF-8 representation (null-terminated) */
++};
++
++struct PepCompactUnicodeObject_311 // since 3.12
++{
++    PepASCIIObject_311 _base;
++    Py_ssize_t utf8_length;
++    char *utf8;                 /* UTF-8 representation (null-terminated) */
+     Py_ssize_t wstr_length;     /* Number of code points in wstr */
+ };
+ 
+-struct PepUnicodeObject
++struct PepUnicodeObject // since 3.12
+ {
+     PepCompactUnicodeObject _base;
+     union {
+@@ -286,6 +302,17 @@ struct PepUnicodeObject
+     } data;                     /* Canonical, smallest-form Unicode buffer */
+ };
+ 
++struct PepUnicodeObject_311
++{
++    PepCompactUnicodeObject_311 _base;
++    union {
++        void *any;
++        Py_UCS1 *latin1;
++        Py_UCS2 *ucs2;
++        Py_UCS4 *ucs4;
++    } data;                     /* Canonical, smallest-form Unicode buffer */
++};
++
+ int _PepUnicode_KIND(PyObject *str)
+ {
+     return reinterpret_cast<PepASCIIObject *>(str)->state.kind;
+@@ -303,18 +330,33 @@ int _PepUnicode_IS_COMPACT(PyObject *str)
+     return asciiObj->state.compact;
+ }
+ 
+-static void *_PepUnicode_COMPACT_DATA(PyObject *str)
++static void *_PepUnicode_ASCII_DATA(PyObject *str)
+ {
++    if (_PepRuntimeVersion() < 0x030C00) {
++        auto *asciiObj_311 = reinterpret_cast<PepASCIIObject_311 *>(str);
++        return asciiObj_311 + 1;
++    }
+     auto *asciiObj = reinterpret_cast<PepASCIIObject *>(str);
+-    if (asciiObj->state.ascii)
+-        return asciiObj + 1;
++    return asciiObj + 1;
++}
++
++static void *_PepUnicode_COMPACT_DATA(PyObject *str)
++{
++    if (_PepUnicode_IS_ASCII(str) != 0)
++        return _PepUnicode_ASCII_DATA(str);
++    if (_PepRuntimeVersion() < 0x030C00) {
++        auto *compactObj_311 = reinterpret_cast<PepCompactUnicodeObject_311 *>(str);
++        return compactObj_311 + 1;
++    }
+     auto *compactObj = reinterpret_cast<PepCompactUnicodeObject *>(str);
+     return compactObj + 1;
+ }
+ 
+ static void *_PepUnicode_NONCOMPACT_DATA(PyObject *str)
+ {
+-    return reinterpret_cast<PepUnicodeObject *>(str)->data.any;
++    return _PepRuntimeVersion() < 0x030C00
++        ? reinterpret_cast<PepUnicodeObject_311 *>(str)->data.any
++        : reinterpret_cast<PepUnicodeObject *>(str)->data.any;
+ }
+ 
+ void *_PepUnicode_DATA(PyObject *str)
+@@ -325,6 +367,23 @@ void *_PepUnicode_DATA(PyObject *str)
+ 
+ // Fast path accessing UTF8 data without doing a conversion similar
+ // to _PyUnicode_AsUTF8String
++static const char *utf8FastPath_311(PyObject *str)
++{
++    if (PyUnicode_GetLength(str) == 0)
++        return "";
++    auto *asciiObj = reinterpret_cast<PepASCIIObject_311 *>(str);
++    if (asciiObj->state.kind != PepUnicode_1BYTE_KIND || asciiObj->state.compact == 0)
++        return nullptr; // Empirical: PyCompactUnicodeObject.utf8 is only valid for 1 byte
++    if (asciiObj->state.ascii) {
++        auto *data = asciiObj + 1;
++        return reinterpret_cast<const char *>(data);
++    }
++    auto *compactObj = reinterpret_cast<PepCompactUnicodeObject_311 *>(str);
++    if (compactObj->utf8_length)
++        return compactObj->utf8;
++    return nullptr;
++}
++
+ static const char *utf8FastPath(PyObject *str)
+ {
+     if (PyUnicode_GetLength(str) == 0)
+@@ -356,8 +415,10 @@ const char *_PepUnicode_AsString(PyObject *str)
+ #define TOSTRING(x) STRINGIFY(x)
+ #define AT __FILE__ ":" TOSTRING(__LINE__)
+ 
+-    if (const auto *utf8 = utf8FastPath(str))
++    if (const auto *utf8 = _PepRuntimeVersion() < 0x030C00
++        ? utf8FastPath_311(str) : utf8FastPath(str)) {
+         return utf8;
++    }
+ 
+     static PyObject *cstring_dict = nullptr;
+     if (cstring_dict == nullptr) {
+@@ -873,6 +934,21 @@ init_PepRuntime()
+         PepRuntime_38_flag = 1;
+ }
+ 
++static long _GetPepRuntimeVersion()
++{
++    auto *version = PySys_GetObject("version_info");
++    const auto major = PyLong_AsLong(PyTuple_GetItem(version, 0));
++    const auto minor = PyLong_AsLong(PyTuple_GetItem(version, 1));
++    const auto micro = PyLong_AsLong(PyTuple_GetItem(version, 2));
++    return major << 16 | minor << 8 | micro;
++}
++
++long _PepRuntimeVersion()
++{
++    static const auto number = _GetPepRuntimeVersion();
++    return number;
++}
++
+ /*****************************************************************************
+  *
+  * PYSIDE-535: Support for PyPy
+@@ -970,6 +1046,45 @@ void PepType_PFTP_delete(PySideQFlagsType *flagsType)
+     PFTP_key = nullptr;
+ }
+ 
++#ifdef Py_LIMITED_API
++static PyObject *emulatePyType_GetDict(PyTypeObject *type)
++{
++    if (_PepRuntimeVersion() < 0x030C00 || type->tp_dict) {
++        auto *res = type->tp_dict;
++        Py_XINCREF(res);
++        return res;
++    }
++    // PYSIDE-2230: Here we are really cheating. We don't know how to
++    //              access an internal dict, and so we simply pretend
++    //              it were an empty dict. This works great for our types.
++    // This was an unexpectedly simple solution :D
++    return PyDict_New();
++}
++#endif
++
++// PyType_GetDict: replacement for <static type>.tp_dict, which is
++// zero for builtin types since 3.12.
++PyObject *PepType_GetDict(PyTypeObject *type)
++{
++#if !defined(Py_LIMITED_API)
++#  if PY_VERSION_HEX >= 0x030C0000
++    return PyType_GetDict(type);
++#  else
++    // pre 3.12 fallback code, mimicking the addref-behavior.
++    Py_XINCREF(type->tp_dict);
++    return type->tp_dict;
++#  endif
++#else
++    return emulatePyType_GetDict(type);
++#endif // Py_LIMITED_API
++}
++
++int PepType_SetDict(PyTypeObject *type, PyObject *dict)
++{
++    type->tp_dict = dict;
++    return 0;
++}
++
+ /***************************************************************************
+  *
+  * PYSIDE-535: The enum/flag error
+diff --git a/sources/shiboken6/libshiboken/pep384impl.h b/sources/shiboken6/libshiboken/pep384impl.h
+index b69715566..8f356f686 100644
+--- a/sources/shiboken6/libshiboken/pep384impl.h
++++ b/sources/shiboken6/libshiboken/pep384impl.h
+@@ -82,7 +82,11 @@ typedef struct _typeobject {
+     struct PyMemberDef *tp_members;
+     struct PyGetSetDef *tp_getset;
+     struct _typeobject *tp_base;
++#ifdef PEP384_INTERN
+     PyObject *tp_dict;
++#else
++    void *X31;
++#endif
+     descrgetfunc tp_descr_get;
+     descrsetfunc tp_descr_set;
+     Py_ssize_t tp_dictoffset;
+@@ -121,6 +125,9 @@ LIBSHIBOKEN_API PyObject *_PepType_Lookup(PyTypeObject *type, PyObject *name);
+ 
+ #endif // Py_LIMITED_API
+ 
++/// PYSIDE-939: We need the runtime version, given major << 16 + minor << 8 + micro
++LIBSHIBOKEN_API long _PepRuntimeVersion();
++
+ /*****************************************************************************
+  *
+  * PYSIDE-535: Implement a clean type extension for PyPy
+@@ -540,6 +547,18 @@ LIBSHIBOKEN_API PyTypeObject *PepType_Type_tp_new(PyTypeObject *metatype,
+ 
+ extern LIBSHIBOKEN_API int PepRuntime_38_flag;
+ 
++/*****************************************************************************
++ *
++ * Runtime support for Python 3.12 incompatibility
++ *
++ */
++
++LIBSHIBOKEN_API PyObject *PepType_GetDict(PyTypeObject *type);
++
++// This function does not exist as PyType_SetDict. But because tp_dict
++// is no longer considered to be accessible, we treat it as such.
++LIBSHIBOKEN_API int PepType_SetDict(PyTypeObject *type, PyObject *dict);
++
+ /*****************************************************************************
+  *
+  * Module Initialization
+diff --git a/sources/shiboken6/libshiboken/sbkcontainer.cpp b/sources/shiboken6/libshiboken/sbkcontainer.cpp
+index 13c9f1a29..7de1f03e6 100644
+--- a/sources/shiboken6/libshiboken/sbkcontainer.cpp
++++ b/sources/shiboken6/libshiboken/sbkcontainer.cpp
+@@ -3,14 +3,17 @@
+ 
+ #include "sbkcontainer.h"
+ #include "sbkstaticstrings.h"
++#include "autodecref.h"
+ 
+ namespace Shiboken
+ {
+ bool isOpaqueContainer(PyObject *o)
+ {
++    if (!o)
++        return false;
++    Shiboken::AutoDecRef tpDict(PepType_GetDict(o->ob_type));
+     return o != nullptr && o != Py_None
+-        && PyDict_Contains(o->ob_type->tp_dict,
+-                           Shiboken::PyMagicName::opaque_container()) == 1;
++        && PyDict_Contains(tpDict.object(), Shiboken::PyMagicName::opaque_container()) == 1;
+ 
+ }
+ } // Shiboken
+diff --git a/sources/shiboken6/libshiboken/sbkenum.cpp b/sources/shiboken6/libshiboken/sbkenum.cpp
+index 4bac1c9a5..3feb5b6a6 100644
+--- a/sources/shiboken6/libshiboken/sbkenum.cpp
++++ b/sources/shiboken6/libshiboken/sbkenum.cpp
+@@ -546,7 +546,8 @@ static PyObject *getEnumItemFromValueOld(PyTypeObject *enumType,
+ {
+     PyObject *key, *value;
+     Py_ssize_t pos = 0;
+-    PyObject *values = PyDict_GetItem(enumType->tp_dict, PyName::values());
++    AutoDecRef tpDict(PepType_GetDict(enumType));
++    PyObject *values = PyDict_GetItem(tpDict.object(), PyName::values());
+     if (values == nullptr)
+         return nullptr;
+ 
+@@ -612,14 +613,15 @@ PyTypeObject *createScopedEnum(PyTypeObject *scope, const char *name, const char
+                                const char *cppName, PyTypeObject *flagsType)
+ {
+     PyTypeObject *enumType = createEnum(fullName, cppName, flagsType);
+-    if (enumType && PyDict_SetItemString(scope->tp_dict, name,
++    AutoDecRef scopeDict(PepType_GetDict(scope));
++    if (enumType && PyDict_SetItemString(scopeDict.object(), name,
+             reinterpret_cast<PyObject *>(enumType)) < 0) {
+         Py_DECREF(enumType);
+         return nullptr;
+     }
+     auto *obScope = reinterpret_cast<PyObject *>(scope);
+     flagsType = recordCurrentEnum(obScope, name, enumType, flagsType);
+-    if (flagsType && PyDict_SetItemString(scope->tp_dict,
++    if (flagsType && PyDict_SetItemString(scopeDict.object(),
+             PepType_GetNameStr(flagsType),
+             reinterpret_cast<PyObject *>(flagsType)) < 0) {
+         Py_DECREF(enumType);
+@@ -633,7 +635,8 @@ static PyObject *createEnumItem(PyTypeObject *enumType, const char *itemName,
+ {
+     init_enum();
+     PyObject *enumItem = newItemOld(enumType, itemValue, itemName);
+-    if (PyDict_SetItemString(enumType->tp_dict, itemName, enumItem) < 0) {
++    AutoDecRef tpDict(PepType_GetDict(enumType));
++    if (PyDict_SetItemString(tpDict.object(), itemName, enumItem) < 0) {
+         Py_DECREF(enumItem);
+         return nullptr;
+     }
+@@ -657,7 +660,8 @@ bool createScopedEnumItem(PyTypeObject *enumType, PyTypeObject *scope,
+     PyObject *enumItem = createEnumItem(enumType, itemName, itemValue);
+     if (!enumItem)
+         return false;
+-    int ok = useOldEnum ? PyDict_SetItemString(scope->tp_dict, itemName, enumItem) : true;
++    AutoDecRef scopeDict(PepType_GetDict(scope));
++    int ok = useOldEnum ? PyDict_SetItemString(scopeDict.object(), itemName, enumItem) : true;
+     Py_DECREF(enumItem);
+     return ok >= 0;
+ }
+@@ -686,7 +690,8 @@ static PyObject *newItemOld(PyTypeObject *enumType,
+     enumObj->ob_value = itemValue;
+ 
+     if (newValue) {
+-        auto dict = enumType->tp_dict;  // Note: 'values' is borrowed
++        AutoDecRef tpDict(PepType_GetDict(enumType));
++        auto *dict = tpDict.object();  // Note: 'values' is borrowed
+         PyObject *values = PyDict_GetItemWithError(dict, PyName::values());
+         if (values == nullptr) {
+             if (PyErr_Occurred())
+@@ -716,7 +721,8 @@ PyObject *newItem(PyTypeObject *enumType, EnumValueType itemValue,
+         return PyObject_CallFunction(obEnumType, "L", itemValue);
+ 
+     static PyObject *const _member_map_ = String::createStaticString("_member_map_");
+-    auto *member_map = PyDict_GetItem(enumType->tp_dict, _member_map_);
++    AutoDecRef tpDict(PepType_GetDict(enumType));
++    auto *member_map = PyDict_GetItem(tpDict.object(), _member_map_);
+     if (!(member_map && PyDict_Check(member_map)))
+         return nullptr;
+     auto *result = PyDict_GetItemString(member_map, itemName);
+@@ -1025,10 +1031,11 @@ static PyObject *missing_func(PyObject * /* self */ , PyObject *args)
+     if (!PyLong_Check(value))
+         Py_RETURN_NONE;
+     auto *type = reinterpret_cast<PyTypeObject *>(klass);
+-    auto *sbk_missing = PyDict_GetItem(type->tp_dict, _sbk_missing);
++    AutoDecRef tpDict(PepType_GetDict(type));
++    auto *sbk_missing = PyDict_GetItem(tpDict.object(), _sbk_missing);
+     if (!sbk_missing) {
+         sbk_missing = PyDict_New();
+-        PyDict_SetItem(type->tp_dict, _sbk_missing, sbk_missing);
++        PyDict_SetItem(tpDict.object(), _sbk_missing, sbk_missing);
+     }
+     // See if the value is already in the dict.
+     AutoDecRef val_str(PyObject_CallMethod(value, "__str__", nullptr));
+@@ -1120,7 +1127,8 @@ PyTypeObject *morphLastEnumToPython()
+ 
+     PyObject *key, *value;
+     Py_ssize_t pos = 0;
+-    PyObject *values = PyDict_GetItem(enumType->tp_dict, PyName::values());
++    AutoDecRef tpDict(PepType_GetDict(enumType));
++    PyObject *values = PyDict_GetItem(tpDict.object(), PyName::values());
+     if (!values)
+         return nullptr;
+ 
+diff --git a/sources/shiboken6/libshiboken/sbkfeature_base.cpp b/sources/shiboken6/libshiboken/sbkfeature_base.cpp
+index e19d5c34f..5de5102f2 100644
+--- a/sources/shiboken6/libshiboken/sbkfeature_base.cpp
++++ b/sources/shiboken6/libshiboken/sbkfeature_base.cpp
+@@ -23,7 +23,8 @@ extern "C"
+ //
+ int currentSelectId(PyTypeObject *type)
+ {
+-    PyObject *PyId = PyObject_GetAttr(type->tp_dict, PyName::select_id());
++    AutoDecRef tpDict(PepType_GetDict(type));
++    PyObject *PyId = PyObject_GetAttr(tpDict.object(), PyName::select_id());
+     if (PyId == nullptr) {
+         PyErr_Clear();
+         return 0x00;
+@@ -61,16 +62,23 @@ void disassembleFrame(const char *marker)
+     fprintf(stdout, "\n%s BEGIN\n", marker);
+     ignore.reset(PyObject_CallFunctionObjArgs(disco, f_code.object(), f_lasti.object(), nullptr));
+     fprintf(stdout, "%s END\n\n", marker);
++#if PY_VERSION_HEX >= 0x030C0000 && !Py_LIMITED_API
++    if (error_type)
++        PyErr_DisplayException(error_value);
++#endif
+     static PyObject *stdout_file = PySys_GetObject("stdout");
+     ignore.reset(PyObject_CallMethod(stdout_file, "flush", nullptr));
+     PyErr_Restore(error_type, error_value, error_traceback);
+ }
+ 
++// python 3.12
++static int const CALL = 171;
+ // Python 3.11
+ static int const PRECALL = 166;
+ // we have "big instructions" with gaps after them
+-static int const LOAD_ATTR_GAP = 4 * 2;
+-static int const LOAD_METHOD_GAP = 10 * 2;
++static int const LOAD_METHOD_GAP_311 = 10 * 2;
++static int const LOAD_ATTR_GAP_311 = 4 * 2;
++static int const LOAD_ATTR_GAP = 9 * 2;
+ // Python 3.7 - 3.10
+ static int const LOAD_METHOD = 160;
+ static int const CALL_METHOD = 161;
+@@ -122,12 +130,26 @@ static bool currentOpcode_Is_CallMethNoArgs()
+     if (number < 3011)
+         return opcode1 == LOAD_METHOD && opcode2 == CALL_METHOD && oparg2 == 0;
+ 
+-    // With Python 3.11, the opcodes get bigger and change a bit.
++    if (number < 3012) {
++        // With Python 3.11, the opcodes get bigger and change a bit.
++        // Note: The new adaptive opcodes are elegantly hidden and we
++        //       don't need to take care of them.
++        if (opcode1 == LOAD_METHOD)
++            f_lasti += LOAD_METHOD_GAP_311;
++        else if (opcode1 == LOAD_ATTR)
++            f_lasti += LOAD_ATTR_GAP_311;
++        else
++            return false;
++
++        opcode2 = co_code[f_lasti + 2];
++        oparg2 = co_code[f_lasti + 3];
++
++        return opcode2 == PRECALL && oparg2 == 0;
++    }
++    // With Python 3.12, the opcodes get again bigger and change a bit.
+     // Note: The new adaptive opcodes are elegantly hidden and we
+     //       don't need to take care of them.
+-    if (opcode1 == LOAD_METHOD)
+-        f_lasti += LOAD_METHOD_GAP;
+-    else if (opcode1 == LOAD_ATTR)
++    if (opcode1 == LOAD_ATTR)
+         f_lasti += LOAD_ATTR_GAP;
+     else
+         return false;
+@@ -135,7 +157,7 @@ static bool currentOpcode_Is_CallMethNoArgs()
+     opcode2 = co_code[f_lasti + 2];
+     oparg2 = co_code[f_lasti + 3];
+ 
+-    return opcode2 == PRECALL && oparg2 == 0;
++    return opcode2 == CALL && oparg2 == 0;
+ }
+ 
+ void initEnumFlagsDict(PyTypeObject *type)
+@@ -215,7 +237,8 @@ static PyObject *lookupUnqualifiedOrOldEnum(PyTypeObject *type, PyObject *name)
+                  * We first need to look into the current opcode of the bytecode to find
+                  * out if we have a call like above or just a type lookup.
+                  */
+-                auto *flagType = PyDict_GetItem(type_base->tp_dict, rename);
++                AutoDecRef tpDict(PepType_GetDict(type_base));
++                auto *flagType = PyDict_GetItem(tpDict.object(), rename);
+                 if (currentOpcode_Is_CallMethNoArgs())
+                     return replaceNoArgWithZero(flagType);
+                 Py_INCREF(flagType);
+@@ -224,7 +247,8 @@ static PyObject *lookupUnqualifiedOrOldEnum(PyTypeObject *type, PyObject *name)
+         }
+         bool useFakeShortcuts = !(Enum::enumOption & Enum::ENOPT_NO_FAKESHORTCUT);
+         if (useFakeShortcuts) {
+-            auto *dict = type_base->tp_dict;
++            AutoDecRef tpDict(PepType_GetDict(type_base));
++            auto *dict = tpDict.object();
+             PyObject *key, *value;
+             Py_ssize_t pos = 0;
+             while (PyDict_Next(dict, &pos, &key, &value)) {
+@@ -243,7 +267,8 @@ static PyObject *lookupUnqualifiedOrOldEnum(PyTypeObject *type, PyObject *name)
+                  */
+                 if (Py_TYPE(value) == EnumMeta) {
+                     auto *valtype = reinterpret_cast<PyTypeObject *>(value);
+-                    auto *member_map = PyDict_GetItem(valtype->tp_dict, _member_map_);
++                    AutoDecRef valtypeDict(PepType_GetDict(valtype));
++                    auto *member_map = PyDict_GetItem(valtypeDict.object(), _member_map_);
+                     if (member_map && PyDict_Check(member_map)) {
+                         result = PyDict_GetItem(member_map, name);
+                         Py_XINCREF(result);
+@@ -314,12 +339,14 @@ PyObject *Sbk_TypeGet___dict__(PyTypeObject *type, void * /* context */)
+     /*
+      * This is the override for getting a dict.
+      */
+-    auto dict = type->tp_dict;
++    AutoDecRef tpDict(PepType_GetDict(type));
++    auto *dict = tpDict.object();;
+     if (dict == nullptr)
+         Py_RETURN_NONE;
+     if (SelectFeatureSet != nullptr) {
+         SelectFeatureSet(type);
+-        dict = type->tp_dict;
++        tpDict.reset(PepType_GetDict(type));
++        dict = tpDict.object();
+     }
+     return PyDictProxy_New(dict);
+ }
+diff --git a/sources/shiboken6/libshiboken/sbktypefactory.cpp b/sources/shiboken6/libshiboken/sbktypefactory.cpp
+index 88878f5eb..4699f7c68 100644
+--- a/sources/shiboken6/libshiboken/sbktypefactory.cpp
++++ b/sources/shiboken6/libshiboken/sbktypefactory.cpp
+@@ -7,6 +7,8 @@
+ extern "C"
+ {
+ 
++using Shiboken::AutoDecRef;
++
+ PyTypeObject *SbkType_FromSpec(PyType_Spec *spec)
+ {
+     return SbkType_FromSpec_BMDWB(spec, nullptr, nullptr, 0, 0, nullptr);
+@@ -37,16 +39,30 @@ static PyObject *_PyType_FromSpecWithBases(PyType_Spec *, PyObject *);
+ 
+ #endif // PYPY_VERSION
+ 
+-// PYSIDE-2230: Temporary fix for Python 3.12.
++// PYSIDE-2230: Not so temporary fix for Python 3.12.
+ //              A tp_new is no longer allowed in a meta class.
+ //              Hopefully, the Python devs will supply the missing support.
++//              It turned out that they will not fix that, as expected.
+ // Note: Python 3.12 is the first version that grabs the metaclass from base classes.
+-static PyObject *_PyType_FromSpecWithBasesHack(PyType_Spec *spec, PyObject *bases)
++static PyObject *_PyType_FromSpecWithBasesHack(PyType_Spec *spec,
++                                               PyObject *bases,
++                                               PyTypeObject *meta)
+ {
+     PyTypeObject *keepMeta{};
+     newfunc keepNew{};
++    AutoDecRef basesPatch{};
+ 
+     if (bases) {
++        if (bases == Py_None) {
++            // PYSIDE-2230: This is the SbkObject entry which has no base to provide
++            //              the metaclass. We patch it in by modifying `object`s class.
++            assert(meta);
++            auto *base = reinterpret_cast<PyObject *>(&PyBaseObject_Type);
++            base->ob_type = meta;
++            basesPatch.reset(Py_BuildValue("(O)", &PyBaseObject_Type));
++            bases = basesPatch.object();
++        }
++
+         Py_ssize_t n = PyTuple_GET_SIZE(bases);
+         for (auto idx = 0; idx < n; ++idx) {
+             PyTypeObject *base = reinterpret_cast<PyTypeObject *>(PyTuple_GET_ITEM(bases, idx));
+@@ -65,6 +81,11 @@ static PyObject *_PyType_FromSpecWithBasesHack(PyType_Spec *spec, PyObject *base
+ 
+     if (keepMeta)
+         keepMeta->tp_new = keepNew;
++    if (basesPatch.object()) {
++        // undo the metaclass patch.
++        auto *base = PyTuple_GET_ITEM(basesPatch.object(), 0);
++        base->ob_type = &PyType_Type;
++    }
+     return ret;
+ }
+ 
+@@ -92,7 +113,7 @@ PyTypeObject *SbkType_FromSpec_BMDWB(PyType_Spec *spec,
+     int package_level = atoi(spec->name);
+     const char *mod = new_spec.name = colon + 1;
+ 
+-    PyObject *obType = _PyType_FromSpecWithBasesHack(&new_spec, bases);
++    PyObject *obType = _PyType_FromSpecWithBasesHack(&new_spec, bases, meta);
+     if (obType == nullptr)
+         return nullptr;
+ 
+@@ -104,8 +125,8 @@ PyTypeObject *SbkType_FromSpec_BMDWB(PyType_Spec *spec,
+         qual = dot + 1;
+     }
+     int mlen = qual - mod - 1;
+-    Shiboken::AutoDecRef module(Shiboken::String::fromCString(mod, mlen));
+-    Shiboken::AutoDecRef qualname(Shiboken::String::fromCString(qual));
++    AutoDecRef module(Shiboken::String::fromCString(mod, mlen));
++    AutoDecRef qualname(Shiboken::String::fromCString(qual));
+ 
+     auto *type = reinterpret_cast<PyTypeObject *>(obType);
+ 
+@@ -129,9 +150,10 @@ PyTypeObject *SbkType_FromSpec_BMDWB(PyType_Spec *spec,
+     // PyType_Ready too early. (at least in PyPy, which caused pretty long debugging.)
+     auto *ht = reinterpret_cast<PyHeapTypeObject *>(type);
+     ht->ht_qualname = qualname;
+-    if (PyDict_SetItem(type->tp_dict, Shiboken::PyMagicName::qualname(), qualname))
++    AutoDecRef tpDict(PepType_GetDict(type));
++    if (PyDict_SetItem(tpDict.object(), Shiboken::PyMagicName::qualname(), qualname))
+         return nullptr;
+-    if (PyDict_SetItem(type->tp_dict, Shiboken::PyMagicName::module(), module))
++    if (PyDict_SetItem(tpDict.object(), Shiboken::PyMagicName::module(), module))
+         return nullptr;
+     PyType_Ready(type);
+ #else
+@@ -360,7 +382,7 @@ _PyType_FromSpecWithBases(PyType_Spec *spec, PyObject *bases)
+     /// Here is the only change needed: Do not finalize type creation.
+     // if (PyType_Ready(type) < 0)
+     //     goto fail;
+-    type->tp_dict = PyDict_New();
++    PepType_SetDict(type, PyDict_New());
+     /// This is not found in PyPy:
+     // if (type->tp_dictoffset) {
+     //     res->ht_cached_keys = _PyDict_NewKeysForClass();
+diff --git a/sources/shiboken6/libshiboken/signature/signature.cpp b/sources/shiboken6/libshiboken/signature/signature.cpp
+index b9e1fec40..54155b4c4 100644
+--- a/sources/shiboken6/libshiboken/signature/signature.cpp
++++ b/sources/shiboken6/libshiboken/signature/signature.cpp
+@@ -428,8 +428,6 @@ static int PySide_FinishSignatures(PyObject *module, const char *signatures[])
+         if (PyCFunction_Check(func))
+             if (PyDict_SetItem(pyside_globals->map_dict, func, module) < 0)
+                 return -1;
+-    if (_finish_nested_classes(obdict) < 0)
+-        return -1;
+     // The finish_import function will not work the first time since phase 2
+     // was not yet run. But that is ok, because the first import is always for
+     // the shiboken module (or a test module).
+@@ -451,10 +449,12 @@ static int PySide_FinishSignatures(PyObject *module, const char *signatures[])
+ 
+ int InitSignatureStrings(PyTypeObject *type, const char *signatures[])
+ {
++    // PYSIDE-2404: This function now also builds the mapping for static methods.
++    //              It was one missing spot to let Lazy import work.
+     init_shibokensupport_module();
+     auto *ob_type = reinterpret_cast<PyObject *>(type);
+     int ret = PySide_BuildSignatureArgs(ob_type, signatures);
+-    if (ret < 0) {
++    if (ret < 0 || _build_func_to_type(ob_type) < 0) {
+         PyErr_Print();
+         PyErr_SetNone(PyExc_ImportError);
+     }
+@@ -534,7 +534,7 @@ static PyObject *adjustFuncName(const char *func_name)
+ 
+     // Find the feature flags
+     auto type = reinterpret_cast<PyTypeObject *>(obtype.object());
+-    auto dict = type->tp_dict;
++    AutoDecRef dict(PepType_GetDict(type));
+     int id = currentSelectId(type);
+     id = id < 0 ? 0 : id;   // if undefined, set to zero
+     auto lower = id & 0x01;
+diff --git a/sources/shiboken6/libshiboken/signature/signature_helper.cpp b/sources/shiboken6/libshiboken/signature/signature_helper.cpp
+index ef0c021d5..6f8681eaa 100644
+--- a/sources/shiboken6/libshiboken/signature/signature_helper.cpp
++++ b/sources/shiboken6/libshiboken/signature/signature_helper.cpp
+@@ -54,7 +54,8 @@ int add_more_getsets(PyTypeObject *type, PyGetSetDef *gsp, PyObject **doc_descr)
+      */
+     assert(PyType_Check(type));
+     PyType_Ready(type);
+-    PyObject *dict = type->tp_dict;
++    AutoDecRef tpDict(PepType_GetDict(type));
++    auto *dict = tpDict.object();
+     for (; gsp->name != nullptr; gsp++) {
+         PyObject *have_descr = PyDict_GetItemString(dict, gsp->name);
+         if (have_descr != nullptr) {
+@@ -291,7 +292,7 @@ PyObject *_address_to_stringlist(PyObject *numkey)
+     return res_list;
+ }
+ 
+-static int _build_func_to_type(PyObject *obtype)
++int _build_func_to_type(PyObject *obtype)
+ {
+     /*
+      * There is no general way to directly get the type of a static method.
+@@ -307,7 +308,8 @@ static int _build_func_to_type(PyObject *obtype)
+      * We also check for hidden methods, see below.
+      */
+     auto *type = reinterpret_cast<PyTypeObject *>(obtype);
+-    PyObject *dict = type->tp_dict;
++    AutoDecRef tpDict(PepType_GetDict(type));
++    auto *dict = tpDict.object();
+     PyMethodDef *meth = type->tp_methods;
+ 
+     if (meth == nullptr)
+@@ -373,26 +375,4 @@ static int _build_func_to_type(PyObject *obtype)
+     return 0;
+ }
+ 
+-int _finish_nested_classes(PyObject *obdict)
+-{
+-    PyObject *key, *value, *obtype;
+-    PyTypeObject *subtype;
+-    Py_ssize_t pos = 0;
+-
+-    if (obdict == nullptr)
+-        return -1;
+-    while (PyDict_Next(obdict, &pos, &key, &value)) {
+-        if (PyType_Check(value)) {
+-            obtype = value;
+-            if (_build_func_to_type(obtype) < 0)
+-                return -1;
+-            // now continue with nested cases
+-            subtype = reinterpret_cast<PyTypeObject *>(obtype);
+-            if (_finish_nested_classes(subtype->tp_dict) < 0)
+-                return -1;
+-        }
+-    }
+-    return 0;
+-}
+-
+ } // extern "C"
+diff --git a/sources/shiboken6/libshiboken/signature_p.h b/sources/shiboken6/libshiboken/signature_p.h
+index 7ea03877a..d7e38ed90 100644
+--- a/sources/shiboken6/libshiboken/signature_p.h
++++ b/sources/shiboken6/libshiboken/signature_p.h
+@@ -63,6 +63,7 @@ PyObject *_get_class_of_cf(PyObject *ob_cf);
+ PyObject *_get_class_of_sm(PyObject *ob_sm);
+ PyObject *_get_class_of_descr(PyObject *ob);
+ PyObject *_address_to_stringlist(PyObject *numkey);
++int _build_func_to_type(PyObject *obtype);
+ int _finish_nested_classes(PyObject *dict);
+ 
+ #ifdef PYPY_VERSION
+diff --git a/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/feature.py b/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/feature.py
+index 5c8364cf1..d403c7582 100644
+--- a/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/feature.py
++++ b/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/feature.py
+@@ -15,7 +15,7 @@ The normal usage is like
+ Alternatively, there is the `set_selection` function which uses select_id's
+ and takes an optional `mod_name` parameter.
+ 
+-The select id `-1` has the spectial meaning "ignore this module".
++The select id `-1` has the special meaning "ignore this module".
+ """
+ 
+ import inspect
+@@ -132,9 +132,12 @@ def feature_imported(module):
+     A module that uses PySide has a switching default of 0 = "no feature".
+     Otherwise the default is -1 = "ignore this module".
+     """
+-    name = module.__name__
+-    if name not in pyside_feature_dict:
+-        pyside_feature_dict[name] = 0 if _mod_uses_pyside(module) else -1
++
++    # PYSIDE-1368: The `__name__` attribute does not need to exist in all modules.
++    if hasattr(module, "__name__"):
++        name = module.__name__
++        if name not in pyside_feature_dict:
++            pyside_feature_dict[name] = 0 if _mod_uses_pyside(module) else -1
+ 
+ 
+ def _mod_uses_pyside(module):
+@@ -158,6 +161,9 @@ def _mod_uses_pyside(module):
+         # This is undocumented and a Python error, seen in Python 3.10.2 on Windows,
+         # importing `pythoncom` of the win32 package.
+         return False
++    except Exception:
++        # PYSIDE-2393: pytest behaves weird when allowing any other error.
++        return False
+     return "PySide6" in source
+ 
+ 
+diff --git a/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/errorhandler.py b/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/errorhandler.py
+index 6b428e613..c9ef0c4fa 100644
+--- a/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/errorhandler.py
++++ b/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/errorhandler.py
+@@ -87,6 +87,12 @@ def seterror_argument(args, func_name, info):
+             msg = f"{func_name}(): {info}"
+             err = AttributeError
+         return err, msg
++    if isinstance(info, Exception):
++        # PYSIDE-2230: Python 3.12 seems to always do normalization.
++        err = type(info)
++        info = info.args[0]
++        msg = f"{func_name}(): {info}"
++        return err, msg
+     if info and type(info) is dict:
+         msg = f"{func_name}(): unsupported keyword '{tuple(info)[0]}'"
+         return AttributeError, msg
+diff --git a/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/lib/pyi_generator.py b/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/lib/pyi_generator.py
+index 437dd1316..41a293af2 100644
+--- a/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/lib/pyi_generator.py
++++ b/sources/shiboken6/shibokenmodule/files.dir/shibokensupport/signature/lib/pyi_generator.py
+@@ -59,6 +59,7 @@ class Formatter(Writer):
+     unrelated tasks of enumeration and formatting apart.
+     """
+     def __init__(self, outfile, options, *args):
++        # XXX Find out which of these patches is still necessary!
+         self.options = options
+         Writer.__init__(self, outfile, *args)
+         # patching __repr__ to disable the __repr__ of typing.TypeVar:
+@@ -74,8 +75,12 @@ class Formatter(Writer):
+         """
+         def _typevar__repr__(self):
+             return f"typing.{self.__name__}"
+-        typing.TypeVar.__repr__ = _typevar__repr__
+-
++        # This is no longer necessary for modern typing versions.
++        # Ignore therefore if the repr is read-only and cannot be changed.
++        try:
++            typing.TypeVar.__repr__ = _typevar__repr__
++        except TypeError:
++            pass
+         # Adding a pattern to substitute "Union[T, NoneType]" by "Optional[T]"
+         # I tried hard to replace typing.Optional by a simple override, but
+         # this became _way_ too much.
