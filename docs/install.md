@@ -280,4 +280,6 @@ cd nova && git pull
 . venv/bin/activate && pip install -r requirements.txt
 ```
 
+On macOS 11 to 13 the second line is the one from [older macOS](#macos) again: `requirements-old.txt` made anew with its `sed` line, then installed (a pin that changed in `requirements.txt` is in it then). On macOS 10.15, run `tools/catalina/macos-catalina.sh` again: it installs the new pins and skips what it has built.
+
 `requirements.txt` pins versions that are known to work together, except `av`: it names the oldest PyAV Nova supports (`av>=19.0.2`, the first release that hands output options to the protocol), and newer releases are welcome. `pip install -U av` takes the newest; `nova doctor` warns only about an older one. On a machine with a source-built `av` (MSYS2, [custom FFmpeg](custom-ffmpeg.md)), `pip install -U` replaces that build with the newest wheel: build the new release from source instead.

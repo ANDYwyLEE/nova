@@ -40,8 +40,8 @@ python nova.py --opengl --accel videotoolbox -i rtsp://...
 cp cameras.example.ini cameras.ini && chmod 600 cameras.ini && ./nova start
 ```
 
-`git pull` later needs nothing more; a new `requirements.txt` pin of PySide6, av or PyAudio is taken by running the
-script again.
+After a `git pull` that changes `requirements.txt` (a new pin of any package), run the script again: it installs the
+pins as they are now and skips what it has built.
 
 ## Run on
 
