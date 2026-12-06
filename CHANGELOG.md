@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-06 — Keeping the computer awake on KDE, Xfce and MATE
+
+The entry of 2026-12-05 below was seen on macOS, Windows, Cinnamon and GNOME. KDE, Xfce and MATE had not been run, nor had any Linux desktop been left alone until its automatic suspend was due. Virtual machines (Ubuntu 26.04 with each desktop, suspend after a minute of no input, a test camera on the host) were left alone that way, with a camera recording, after it stopped and after its process was killed.
+
+- **KDE: only the desktop is asked now.** logind's `idle` lock kept KDE's display on for the whole recording: Plasma 6.6 lists that lock among its own requests and takes it as "keep the display on" as well. Its own request, `org.freedesktop.PowerManagement`, holds off the sleep alone and lets the display go dark. On a KDE desktop logind is asked only when KDE's power daemon took nothing.
+- **KDE after the recording**: given back while its display was dark, Plasma 6.6 mostly did not go back to its automatic suspend by itself (8 of 11 times, requests held 2 to 5½ minutes or a recording; the other three slept three minutes later): it slept a minute after the next key press. KDE's own `kde-inhibit --power` does exactly that, so it is left to KDE; with the display set to stay on, it slept a minute after every time. [Recording](docs/recording.md) says so.
+- **Xfce 4.20**: its power manager's request switches the display's power saving off as well (`xset q`: `DPMS is Disabled` while a camera records); there is no narrower one. Said in the page.
+- **MATE is on the bus under GNOME's name** (`org.gnome.SessionManager`, in mate-session 1.26, 1.28 and its development branch): `org.mate.SessionManager`, which nothing answers, is no longer asked.
+- **What was seen**: KDE Plasma 6.6, Xfce 4.20, MATE 1.26 and GNOME 50 slept a minute after the last key press (MATE after two), stayed awake for as long as a camera recorded, slept a minute after `nova stop` or `kill -9` of the camera's process (KDE with its display lit, above), and slept at once when Suspend was asked for from the session while a camera recorded. Cinnamon 6.4 slept while a camera recorded, as the entry below says it does (its request is given back). A machine without a desktop whose logind suspends when idle (`IdleAction=suspend`) stayed awake with Nova recording as a service and slept after it stopped. On the Catalina Mac `pmset -g assertions` listed Nova's assertion while a camera recorded.
+
 ## 2026-12-06 — macOS 10.15 Catalina, and the machines of the test bench again
 
 A MacBook Pro of 2013 (Core i7-3635QM, Intel HD Graphics 4000 and GeForce GT 650M) ends at macOS 10.15, where the install guide's lines cannot work. The other machines that were on (the MacBook Pro M6, the Intel laptop with Windows 11, the MacBook Air of 2013, the Raspberry Pi 5) were run again with what had not been run on them.

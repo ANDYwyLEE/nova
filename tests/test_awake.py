@@ -242,6 +242,8 @@ class FakeBus:
     def call(self, dest, path, iface, member, sig="", args=()):
         if member == "GetConnectionUnixProcessID":
             return (2393).to_bytes(4, "little")
+        if member == "NameHasOwner":
+            return (args[0] in FakeBus.there).to_bytes(4, "little")
         if member == "ListInhibitors":
             return _list_bytes(FakeBus.locks)
         if member in ("CanSuspend", "CanPowerOff"):
@@ -351,8 +353,27 @@ def test_linux_kde_and_xfce_are_asked_where_no_session_manager_answers(fake_bus)
     names, releases, check = awake._linux_hold("r")
     assert names == ["logind", "org.freedesktop.PowerManagement"]
     assert [c[0] for c in FakeBus.log if c[0].startswith("org.") and c[1] == "Inhibit"] == [
-        "org.freedesktop.login1", "org.gnome.SessionManager", "org.mate.SessionManager", "org.freedesktop.PowerManagement"]
+        "org.freedesktop.login1", "org.gnome.SessionManager", "org.freedesktop.PowerManagement"]
     assert FakeBus.log[-1] == ("org.freedesktop.PowerManagement", "Inhibit", "ss", ("Nova", "r"))
+
+
+def test_on_kde_only_the_desktop_is_asked(fake_bus):
+    """Plasma 6.6 lists logind's "idle" lock among its own requests and keeps the display on for it; its own
+    answer holds off the sleep alone (seen in a virtual machine that slept and darkened by itself, 2026-12-06)."""
+    FakeBus.there = ("org.freedesktop.login1", "org.freedesktop.PowerManagement", awake._KDE)
+    names, releases, check = awake._linux_hold("r")
+    assert names == ["org.freedesktop.PowerManagement"] and len(releases) == 1
+    assert [c[0] for c in FakeBus.log if c[1] == "Inhibit"] == ["org.gnome.SessionManager", "org.freedesktop.PowerManagement"]
+    assert check() is None
+    # its daemon is there and takes nothing: logind's lock, which that daemon reads, is better than none
+    FakeBus.there, FakeBus.log = ("org.freedesktop.login1", awake._KDE), []
+    names, releases, check = awake._linux_hold("r")
+    assert names == ["logind"] and len(releases) == 1
+    assert [c[0] for c in FakeBus.log if c[1] == "Inhibit"][-1] == "org.freedesktop.login1"
+    # and with neither, the two reasons in their old order
+    FakeBus.there = ("no-system-bus", awake._KDE)
+    with pytest.raises(OSError, match="logind: .*No such file.*; no session manager on the session bus"):
+        awake._linux_hold("r")
 
 
 def test_linux_without_a_desktop_holds_logind_s_alone_and_without_anything_says_so(fake_bus):
@@ -360,9 +381,9 @@ def test_linux_without_a_desktop_holds_logind_s_alone_and_without_anything_says_
     names, releases, check = awake._linux_hold("r")
     assert names == ["logind"] and len(releases) == 1 and check() is None
     assert FakeBus.log[-1][:2] == ("closed", "session")      # a session bus nobody answered on is not kept
-    FakeBus.there, FakeBus.log = ("no-system-bus", "org.mate.SessionManager"), []
+    FakeBus.there, FakeBus.log = ("no-system-bus", "org.freedesktop.PowerManagement"), []
     names, releases, check = awake._linux_hold("r")
-    assert names == ["org.mate.SessionManager"] and len(releases) == 1
+    assert names == ["org.freedesktop.PowerManagement"] and len(releases) == 1
     FakeBus.there = ("no-system-bus",)
     with pytest.raises(OSError, match="logind: .*No such file.*; no session manager on the session bus"):
         awake._linux_hold("r")

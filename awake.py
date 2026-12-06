@@ -8,14 +8,21 @@ them is switched off; a process that ends, however it ends, gives it back by end
     macOS     an assertion of the kind `caffeinate -i` holds (PreventUserIdleSystemSleep): `pmset -g assertions`
     Windows   a power request of the kind SystemRequired: `powercfg /requests`, as administrator
     Linux     logind's "idle" inhibitor (`systemd-inhibit --list`), and the desktop's own word on its automatic
-              suspend: GNOME, Cinnamon and MATE keep that in the session manager (Inhibit with the flag 4,
-              "suspend"), KDE and Xfce in org.freedesktop.PowerManagement
+              suspend: GNOME, Cinnamon and MATE keep that in the session manager (org.gnome.SessionManager
+              on all three; Inhibit with the flag 4, "suspend"), KDE and Xfce in org.freedesktop.PowerManagement
 
 A desktop may answer that request with more than was asked.  Cinnamon 6.4's session manager takes a lock on sleep
 and shutdown in logind for it, and logind obeys such a lock against its own user since systemd 257: Suspend and
 Shut Down in the menu then ask for an administrator's password for as long as a camera records.  (GNOME's takes
 the weak kind of lock, which leaves them alone.)  So the request is looked at again a moment after it was made
 (KeepAwake.check), and a desktop that answered so gets it back: its automatic suspend stays its own setting.
+
+A desktop may also read logind's lock as more than it says.  KDE's power daemon (Plasma 6.6) lists it among its own
+requests and keeps the display on for it, where its own answer holds off the sleep and nothing else: on a KDE desktop
+logind is asked only when the desktop took no request.  Given back while its display is dark, Plasma 6.6 mostly
+waits for the next key press before its automatic suspend counts again; its own `kde-inhibit` too, so that is left
+as it is.  (Xfce's power manager has one switch for both: for as long as its request is held it switches the
+display's power saving off as well, and no narrower request exists there.)
 
 NOVA_KEEP_AWAKE=0 leaves all of it alone.
 """
@@ -257,16 +264,17 @@ def _locks(body, e):
 
 
 # The desktops' own word on their automatic suspend: (service, object, interface, signature, arguments; None is
-# the reason).  The first that answers is the session's; its hold lasts as long as the connection.
+# the reason).  The first that answers is the session's; its hold lasts as long as the connection.  (MATE's session
+# manager is on the bus under GNOME's name: GSM_DBUS_NAME in mate-session 1.26, 1.28 and its master.)
 SESSIONS = (
     ("org.gnome.SessionManager", "/org/gnome/SessionManager", "org.gnome.SessionManager", "susu", ("nova", 0, None, 4)),
-    ("org.mate.SessionManager", "/org/mate/SessionManager", "org.mate.SessionManager", "susu", ("nova", 0, None, 4)),
     ("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit",
      "org.freedesktop.PowerManagement.Inhibit", "ss", ("Nova", None)),
 )
 _BUS_ERRORS = (OSError, struct.error, IndexError, ValueError)
 _LOGIND = ("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
 _DBUS = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+_KDE = "org.kde.Solid.PowerManagement.PolicyAgent"         # on the session bus: KDE's power daemon (top of the file)
 _takes_more = set()         # the services seen to answer with a lock on Suspend or Shut Down: not asked again
 
 
@@ -293,19 +301,35 @@ def _locked_by(session, service):
 
 def _linux_hold(reason):
     names, releases, said, session = [], [], [], []
-    try:
-        bus = _system_bus()
+
+    def logind():
         try:
-            body = bus.call(*_LOGIND, "Inhibit", "ssss", ("idle", "Nova", reason, "block"))
-            fd = bus.fds.pop(bus.uint(body))    # the lock is this descriptor, for as long as it is open
-            names.append("logind")
-            releases.append(lambda: os.close(fd))
-        finally:
-            bus.close()
-    except _BUS_ERRORS as e:
-        said.append(f"logind: {e or type(e).__name__}")
+            bus = _system_bus()
+            try:
+                body = bus.call(*_LOGIND, "Inhibit", "ssss", ("idle", "Nova", reason, "block"))
+                fd = bus.fds.pop(bus.uint(body))    # the lock is this descriptor, for as long as it is open
+                names.insert(0, "logind")
+                releases.append(lambda: os.close(fd))
+            finally:
+                bus.close()
+        except _BUS_ERRORS as e:
+            said.insert(0, f"logind: {e or type(e).__name__}")
+
+    bus, kde = None, False
     try:
         bus = _Bus(os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{os.getuid()}/bus")
+    except _BUS_ERRORS as e:
+        lost = f"the session bus: {e or type(e).__name__}"
+    else:
+        try:
+            kde = bool(bus.uint(bus.call(*_DBUS, "NameHasOwner", "s", (_KDE,))))
+        except _BUS_ERRORS:
+            pass
+    if not kde:
+        logind()
+    if bus is None:
+        said.append(lost)
+    else:
         try:
             for service, obj, iface, sig, args in SESSIONS:
                 if service in _takes_more:
@@ -323,11 +347,13 @@ def _linux_hold(reason):
                 break
             else:
                 said.append("no session manager on the session bus")
+        except _BUS_ERRORS as e:
+            said.append(f"the session bus: {e or type(e).__name__}")
         finally:
             if not session:
                 bus.close()
-    except _BUS_ERRORS as e:
-        said.append(f"the session bus: {e or type(e).__name__}")
+    if kde and not session:
+        logind()                                # KDE's daemon took nothing: logind's lock, which it does read
     if not names:
         raise OSError("; ".join(said))
 
