@@ -58,8 +58,7 @@ What a camera costs there, in percent of one core:
   (`VTDecoderXPCService` in Activity Monitor) that is not counted as Nova's. Measured side by side on the same
   pictures (what such a camera costs changes with what it sees, so both ran at once), a window with `--opengl`
   took 16 in Nova and 27 in that process with `--accel videotoolbox`, and 47 with FFmpeg's own decoder: about the
-  same. `-e copy` records it at
-  5.5, without decoding it.
+  same. `-e copy` records it at 5.5, without decoding it.
 
 On a Mac with two GPUs, a window with `--opengl` switches macOS to the NVIDIA GPU (`nova doctor`'s OpenGL line says
 which one renders); that costs battery.
