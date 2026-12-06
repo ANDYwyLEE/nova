@@ -1,7 +1,7 @@
 av>=19.0.2
 certifi==2026.10.23
 charset-normalizer==3.5.2
-filelock==4.2.10
+filelock==4.3.3
 idna==3.20
 numpy==2.5.4
 PyAudio==0.2.14
