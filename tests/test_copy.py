@@ -537,6 +537,66 @@ def test_packets_are_handed_on_from_a_key_picture(app, tmp_path):
     c.close()
 
 
+def connection(w, pkts, cam, rec_on_at=None, early=None):
+    """The worker's loop over a connection's video packets, as far as -e copy goes: `_Early` takes every
+    packet, `_hand_on` hands them on; the recording is switched on before packet `rec_on_at`."""
+    from videoworker import _Early
+    early = _Early() if early is None else early
+    handed = {"recorder": False, "streamer": False}
+    for i, p in enumerate(pkts):
+        if i == rec_on_at:
+            w.set_rec_on(True)
+        early.take(p)
+        w._hand_on(p, cam, handed, early)
+    return [w.rec_q.get_nowait()[1] for _ in range(w.rec_q.qsize())]
+
+
+def test_a_copy_switched_on_before_the_second_key_picture_begins_with_the_first(app, tmp_path):
+    """-r and `nova record` switch the recording on when the first picture is there: the connection's first
+    key picture had gone by, and a recording with -e copy began with the second, one key picture interval
+    later (2 s on the cameras here) than an encoded one."""
+    c, vs, pkts = raw_packets(camera_file(tmp_path))
+    w = a_worker(tmp_path)
+    w.codec_name = "h264"
+    w.set_rec_copy(True)
+    got = connection(w, pkts[:25], CamStream(vs), rec_on_at=3)
+    assert [p.data for p in got] == [bytes(p) for p in pkts[:25]] and got[0].key
+    assert [p.n for p in got] == list(range(1, 26))         # one CamPacket a packet, counted in order
+    # switched on after the second key picture: from the next key picture on, as before
+    w.set_rec_on(False)
+    got = connection(w, pkts[:25], CamStream(vs), rec_on_at=GOP + 3)
+    assert got[0].data == bytes(pkts[2 * GOP]) and len(got) == 5
+    # a connection that begins between two key pictures: from its first key picture on
+    w.set_rec_on(False)
+    got = connection(w, pkts[4:25], CamStream(vs), rec_on_at=2)
+    assert got[0].data == bytes(pkts[GOP]) and len(got) == 15
+    c.close()
+
+
+def test_the_first_interval_is_kept_within_bounds(app, tmp_path, monkeypatch):
+    import videoworker
+    c, vs, pkts = raw_packets(camera_file(tmp_path))
+    w = a_worker(tmp_path)
+    w.codec_name = "h264"
+    w.set_rec_copy(True)
+    monkeypatch.setattr(videoworker, "EARLY_MAX_PACKETS", GOP // 2)     # an interval longer than is kept
+    got = connection(w, pkts[:25], CamStream(vs), rec_on_at=GOP - 2)
+    assert got[0].data == bytes(pkts[GOP]) and len(got) == 15
+    monkeypatch.undo()
+    # a queue without room for the interval: from the next key picture on, and nothing is dropped
+    w.set_rec_on(False)
+    for _ in range(w.rec_q.maxsize - 3):
+        w.rec_q.put_nowait(("filler", None))
+    early = videoworker._Early()
+    handed = {"recorder": False, "streamer": False}
+    for p in pkts[:6]:
+        early.take(p)
+    w.set_rec_on(True)
+    w._hand_on(pkts[5], CamStream(vs), handed, early)
+    assert w.rec_q.qsize() == w.rec_q.maxsize - 3 and not w._drops
+    c.close()
+
+
 def test_no_packet_is_handed_on_before_the_picture_s_size_is_known(app, tmp_path):
     c, vs, pkts = raw_packets(camera_file(tmp_path))
     w = a_worker(tmp_path)

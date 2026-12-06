@@ -122,6 +122,8 @@ AUDIO_AFTER_BACK_S = 5.0    # ... and audio missing this long after it does not 
 GAP_SAID_S = 5.0            # picture or sound that comes back on its connection after this long: the log says so
 FIRST_PICTURE_S = 60.0      # no picture at all this long after connecting: reconnect
 GOP_UNKNOWN_S = 20.0        # keyframe interval assumed until two keyframes have been seen
+EARLY_MAX_PACKETS = 96      # the packets of a connection's first key picture interval kept for -e copy at most (_Early;
+EARLY_MAX_BYTES = 32 << 20  # ... handed on at once, they fit the queue of 120 of a recorder that was just switched on)
 FPS_MAX = 120               # a larger "frame rate" is a clock rate (90000), not frames
 LOAD_JUDGE_S = 2.0          # the software decoder's thread is judged over stretches of this long ...
 LOAD_BUSY = 0.9             # ... and does not keep up when its pictures take this share of the time
@@ -461,6 +463,30 @@ class _Load:
             return busy / n
         self.late = self.row = 0
         return None
+
+
+class _Early(list):
+    """The video packets of a connection from its first key picture on, for as long as its second has not
+    come (and while they are not more than EARLY_MAX_PACKETS and EARLY_MAX_BYTES): a copy switched on in that
+    time begins with them (VideoWorker._hand_on).  Empty before the first key picture and for good from the
+    second on."""
+
+    def __init__(self):
+        super().__init__()
+        self.size, self.over = 0, False
+
+    def take(self, packet):
+        if self.over:
+            return
+        if packet.is_keyframe and self:
+            self.over = True            # the second key picture: a copy begins with it as with any later one
+            self.clear()
+        elif packet.is_keyframe or self:
+            self.append(packet)
+            self.size += packet.size
+            if len(self) > EARLY_MAX_PACKETS or self.size > EARLY_MAX_BYTES:
+                self.over = True
+                self.clear()
 
 
 class _VideoDecode:
@@ -1552,6 +1578,7 @@ class VideoWorker(QThread):
         t_back = back_s = None      # when the video timestamps went back (TS_BACK_S), and by how much
         v_pkts, v_wait = 0, 0.0     # since the last picture: video packets, and the longest wait for one
         handed = {"recorder": False, "streamer": False}     # -e copy: packets go there, from a key picture on
+        early = _Early()            # -e copy: the video packets from the first key picture on, until the second
         load = _Load(fps_cap, cpu_idle, self._late)
         try:
             for packet in _in_time(container.demux(*streams), self._read_limit_s):
@@ -1579,12 +1606,13 @@ class VideoWorker(QThread):
                         if t_key is not None:
                             self._gops.append(now - t_key)
                         t_key = now
+                    early.take(packet)
 
                     if self.copy_asked["recorder"] or self.copy_asked["streamer"]:
                         # before it is decoded: what the decoder makes of a packet is not the file's business
                         if cam is None:
                             cam = CamStream(video_stream)
-                        self._hand_on(packet, cam, handed)
+                        self._hand_on(packet, cam, handed, early)
 
                     if self._pictures_wanted(cam):
                         if not decoding:
@@ -1762,21 +1790,35 @@ class VideoWorker(QThread):
         else:
             self._put(self.stream_q, (typ, frame), "streamer")
 
-    def _hand_on(self, packet, cam, handed):
+    def _hand_on(self, packet, cam, handed, early=None):
         """-e copy: this packet of the camera's video, as it came, for the recorder and the streamer that
         write it without encoding.  Each gets a connection's packets from a key picture on (what comes
-        before one cannot be read), and none before the size of the picture is known (CamStream)."""
+        before one cannot be read), and none before the size of the picture is known (CamStream).
+
+        `early`: the connection's packets from its first key picture on, this one the last of them, for as
+        long as its second key picture has not come (the caller keeps them; here they become CamPackets
+        once, as they are needed).  Who is switched on in that time begins with the first key picture, not
+        the second: -r and `nova record` switch the recording on when the first picture is there, by which
+        time the first key picture has gone by.  A recording switched on later begins with the next one."""
+        def item_of(i):
+            if not isinstance(early[i], CamPacket):
+                early[i] = CamPacket.of(early[i], cam)
+            return early[i]
+
         item = None
         for who, q, on in (("recorder", self.rec_q, self.rec_on), ("streamer", self.stream_q, self.stream_on)):
             if not (on and cam.width and self._wants_packets(who)):
                 handed[who] = False
                 continue
             if not handed[who]:
-                if not packet.is_keyframe:
+                if early and q.maxsize - q.qsize() >= len(early):
+                    for i in range(len(early) - 1):
+                        self._put(q, (PACKET, item_of(i)), who)
+                elif not packet.is_keyframe:
                     continue
                 handed[who] = True
             if item is None:
-                item = CamPacket.of(packet, cam)
+                item = item_of(len(early) - 1) if early else CamPacket.of(packet, cam)
             self._put(q, (PACKET, item), who)
 
     def _put(self, q, item, name):
