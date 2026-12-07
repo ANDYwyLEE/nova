@@ -277,6 +277,33 @@ def test_copy_is_refused_where_the_container_does_not_carry_the_codec(tmp_path):
     assert not os.path.exists(tmp_path / "out.flv")
 
 
+def test_an_av1_camera_is_av1_whatever_decodes_it(tmp_path):
+    """The wheel reads AV1 with libdav1d, and the stream was called by that name: no family, so the rule that
+    keeps anything but H.264 from an RTMP server did not see it, and the log said "copy (libdav1d …)"."""
+    if "libsvtav1" not in av.codecs_available:
+        pytest.skip("this FFmpeg has no libsvtav1 encoder")
+    path = os.path.join(str(tmp_path), "cam.mkv")
+    with av.open(path, "w") as c:
+        s = c.add_stream("libsvtav1", rate=25)
+        s.width, s.height, s.pix_fmt = 320, 180, "yuv420p"
+        s.codec_context.options = {"preset": "12", "g": str(GOP)}
+        for i in range(30):
+            f = av.VideoFrame.from_ndarray(np.full((180, 320, 3), (i * 8) % 255, np.uint8), format="rgb24").reformat(format="yuv420p")
+            f.pts = i
+            c.mux(s.encode(f))
+        c.mux(s.encode())
+    cam, pkts = packets(path)
+    assert cam.codec == "av1" and not cam.has_sets
+    with pytest.raises(CopyRefused, match="flv carries h264 only, and the camera sends av1"):
+        copy_writer(tmp_path / "out.flv", pkts[0])
+    w = copy_writer(tmp_path / "out.mp4", pkts[0])
+    for p in pkts:
+        w.write_packet(p)
+    w.close()
+    out = read(tmp_path / "out.mp4")
+    assert out.codec in ("libdav1d", "av1") and len(out.packets) == len(pkts) and out.frames == 30
+
+
 def test_copy_is_refused_for_a_stream_that_cannot_be_handed_on(tmp_path):
     cam, pkts = packets(camera_file(tmp_path))
     cam.template, cam.why = None, "the camera's rawvideo stream cannot be handed on as it is: no"

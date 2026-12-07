@@ -48,7 +48,10 @@ class CamStream:
 
     def __init__(self, stream):
         ctx = stream.codec_context
-        self.codec = getattr(ctx, "name", None) or "unknown"
+        # what the camera sends, not the decoder that happens to read it: an AV1 stream's decoder is libdav1d
+        # in the wheel, and under that name a copy went to an RTMP server as if no rule were against it
+        self.codec = (getattr(getattr(ctx, "codec", None), "canonical_name", None)
+                      or getattr(ctx, "name", None) or "unknown")
         self.width = int(getattr(ctx, "width", 0) or 0)
         self.height = int(getattr(ctx, "height", 0) or 0)
         self.extradata = bytes(getattr(ctx, "extradata", None) or b"")

@@ -1584,7 +1584,9 @@ class VideoWorker(QThread):
             return
 
         dec = _VideoDecode(self, video_stream)
-        self.codec_name = dec.codec_name
+        # what the camera sends ("av1"), which is the decoder's name except where a library decodes it (libdav1d):
+        # the name the writers choose an encoder by and a refused copy is remembered under (CamStream.codec)
+        self.codec_name = codec_family(dec.base.codec)
         logging.debug(f"[VideoWorker] Stream codec: {dec.codec_name} ({get_friendly_codec_name(dec.codec_name)}) "
                       f"{dec.base.width}x{dec.base.height}")
         # -e copy: the stream as its packets are handed on; made here when one asks already, else when one does
