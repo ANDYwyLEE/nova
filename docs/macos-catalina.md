@@ -31,6 +31,7 @@ Running it again skips what is already built.
 
 ```bash
 xcode-select --install                                   # Xcode's command line tools (the compiler), downloaded from Apple
+xcode-select -p                                          # when that is done: /Library/Developer/CommandLineTools
 curl -LsSf https://astral.sh/uv/install.sh | sh          # uv: Python 3.12 without sudo (python.org's or MacPorts' 3.12: not tried)
 ~/.local/bin/uv python install 3.12
 git clone https://github.com/ANDYwyLEE/nova.git && cd nova

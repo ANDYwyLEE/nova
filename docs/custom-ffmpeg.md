@@ -168,6 +168,7 @@ PyAudio on MSYS2 is built by hand, with the MSVC-only parts of its `setup.py` un
 ## macOS: VideoToolbox + SRT
 
 ```bash
+# Xcode's command line tools and MacPorts first, two installs: the install guide's macOS lines (docs/install.md)
 sudo port install nasm yasm pkgconfig x264 x265 openssl srt     # MacPorts; Homebrew works too
 export PATH=$HOME/deps/bin:/opt/local/bin:/opt/local/sbin:$PATH
 export PKG_CONFIG_PATH=$HOME/deps/lib/pkgconfig:/opt/local/lib/pkgconfig
