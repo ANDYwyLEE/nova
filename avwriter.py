@@ -1,5 +1,6 @@
 """AVWriter: the PyAV writer behind recording and streaming: encoder choice and probing (EncoderManager),
 timestamps, the -vf graph, audio (the camera's or silence), the output container, failures at open."""
+import io
 import re
 import os
 import sys
@@ -35,6 +36,28 @@ def _family(name: str) -> str:
     if "av1" in n: return "av1"
     if "vp9" in n: return "vp9"
     return "h264"
+
+def _muxer_refuses(fmt: str, encoder_name: str):
+    """The codec `encoder_name` writes, where FFmpeg's muxer `fmt` says a definite no to it ("prores" for
+    prores_videotoolbox and mp4); None where it takes it, cannot say (MPEG-TS, HLS) or this build has no such
+    encoder (that one fails to open, and says so).  The four families of FORMAT_FAMILIES are sorted by name;
+    whatever else -e names passed for H.264, went to the muxer, which refused the stream, and the recording
+    was started again and again without one picture: `-e prores_videotoolbox`, an encoder `nova doctor` lists
+    on a Mac, on an Apple M6 (2026-12-07)."""
+    try:
+        codec = av.Codec(encoder_name, "w")
+    except Exception:
+        return None
+    try:
+        with av.open(io.BytesIO(), "w", format=fmt) as probe:
+            probe.add_stream(codec.name)            # no codec is opened and nothing is written
+    except ValueError as e:                         # PyAV: "'mp4' format does not support 'NAME' codec"
+        if "does not support" in str(e):
+            return (getattr(codec, "canonical_name", None) or codec.name).lower()
+    except Exception:
+        pass
+    return None
+
 
 def _mf_opts(encoder_name, opts):
     """opts with hw_encoding=1 for a Media Foundation encoder, unless the user chose. FFmpeg's *_mf encoders
@@ -668,6 +691,7 @@ class AVWriter:
 
     first (a CamPacket: -e copy): no video encoder.  The camera's packets are written as they come
     (write_packet), beginning with this one, a key picture; the sound is encoded as ever."""
+    _refused = None     # (the encoder asked for with -e, why the container does not take what it writes)
     V_TB = Fraction(1, 90000)
     copy, cam = False, None         # (a writer that encodes)
 
@@ -797,8 +821,16 @@ class AVWriter:
                 self._setup_copy(first, v_tag)
             else:
                 EncoderManager().gpu_idx = self._device_gpu
+                refused = _muxer_refuses(fmt, encoder) if encoder else None
+                if refused:
+                    self._refused = (encoder, f"{fmt} does not carry {refused}")
+                    self._enc_args = (accel, None, source_codec, dict(self.enc_v_opts), allowed)
                 self.v_encoder = EncoderManager().get_encoder(*self._enc_args)
-                if encoder and allowed and _family(encoder) not in allowed and (encoder, fmt) not in _WARNED:
+                if refused:
+                    if (encoder, fmt) not in _WARNED:
+                        _WARNED.add((encoder, fmt))
+                        logging.warning(f"[AVWriter] ⚠️ -e {encoder}: {self._refused[1]}; using {self.v_encoder}")
+                elif encoder and allowed and _family(encoder) not in allowed and (encoder, fmt) not in _WARNED:
                     # e.g. -e hevc_nvenc in [defaults]: an RTMP stream in HEVC shows "no data" on YouTube
                     _WARNED.add((encoder, fmt))
                     logging.warning(f"[AVWriter] ⚠️ -e {encoder}: {fmt} carries {', '.join(allowed)} only; "
@@ -1314,6 +1346,8 @@ class AVWriter:
         accel, asked, source, _, allowed = self._enc_args
         used, mgr = self.v_encoder, EncoderManager()
         cpu = " on the CPU" if any(used in names for names in SOFTWARE_ENCODERS.values()) else ""
+        if self._refused:
+            return f"{used}{cpu} in place of -e {self._refused[0]} ({self._refused[1]})"
         if asked:
             if used == asked:
                 return None

@@ -139,6 +139,43 @@ def test_a_user_encoder_the_target_cannot_carry_is_not_used(monkeypatch, caplog,
     assert len(warns) == 1 and "-e hevc_nvenc: flv carries h264 only; using" in warns[0], warns
 
 
+def test_an_encoder_whose_codec_the_file_does_not_take_is_replaced_and_said(monkeypatch, caplog, tmp_path):
+    """-e prores_videotoolbox on an Apple M6: the encoder opened, the MP4 muxer refused its stream, and the
+    recording was started again and again without a picture.  -e libvpx (VP8) is the same case on every system."""
+    try:
+        av.Codec("libvpx", "w")
+    except Exception:
+        pytest.skip("this FFmpeg has no libvpx encoder")
+    assert avwriter._muxer_refuses("mp4", "libvpx") == "vp8"
+    assert avwriter._muxer_refuses("matroska", "libvpx") is None            # Matroska carries it
+    assert avwriter._muxer_refuses("mp4", "libx264") is None
+    assert avwriter._muxer_refuses("mp4", "mpeg4") is None                  # what FFmpeg's MP4 writer takes besides
+    assert avwriter._muxer_refuses("mpegts", "libx264") is None             # a muxer that cannot say
+    assert avwriter._muxer_refuses("mp4", "no_such_encoder") is None        # fails to open, and says so there
+    if "prores_ks" in av.codecs_available:
+        assert avwriter._muxer_refuses("mp4", "prores_ks") == "prores" and avwriter._muxer_refuses("mov", "prores_ks") is None
+    monkeypatch.setattr(avwriter.EncoderManager, "_instance", None)
+    monkeypatch.setattr(avwriter, "_WARNED", set())
+    caplog.set_level(logging.WARNING)
+    for name in ("a.mp4", "b.mp4"):
+        w = avwriter.AVWriter(None, path=str(tmp_path / name), width=320, height=180, fps=25,
+                              encoder="libvpx", audio_enable=False)
+        used = w.v_encoder
+        assert used != "libvpx" and avwriter._family(used) in ("h264", "hevc", "av1")
+        assert w.encoder_note().endswith("in place of -e libvpx (mp4 does not carry vp8)")
+        frame = av.VideoFrame(320, 180, "yuv420p")
+        for plane in frame.planes:
+            plane.update(bytes(plane.buffer_size))
+        for i in range(5):
+            frame.pts = i
+            w.write_video(frame)
+        w.close()
+    with av.open(str(tmp_path / "a.mp4")) as c:
+        assert c.streams.video[0].codec_context.name in ("h264", "hevc", "av1") and len(list(c.decode(video=0))) == 5
+    warns = [r.getMessage() for r in caplog.records if "does not carry" in r.getMessage()]
+    assert len(warns) == 1 and f"-e libvpx: mp4 does not carry vp8; using {used}" in warns[0], warns
+
+
 def test_media_foundation_means_the_hardware_encoder_with_a_bitrate():
     """*_mf sits in the list of hardware encoders, but FFmpeg takes Microsoft's software MFT unless
     hw_encoding=1 is set, and Media Foundation refuses a stream without a bitrate (found on an AMD PC)."""
