@@ -230,6 +230,63 @@ def test_the_picture_of_a_doubted_source_keeps_its_small_irregularities(monkeypa
     assert a - out == pytest.approx(0.112)
 
 
+def _late_camera(first, then):
+    """(arrival, timestamp) of a 10 fps camera that falls 4.3 s behind the clock (it sends late), whose
+    timestamps then step by `first` and six seconds of stream later by `then`, and that catches up."""
+    pk, arrival, off = [], 0.0, 0.0
+    for i in range(400):
+        if i == 200: off += first
+        if i == 260: off += then
+        pk.append((arrival, 50.0 + i * 0.1 + off))
+        arrival += 0.15 if 100 <= i < 186 else 0.05 if 300 <= i < 386 else 0.1
+    return pk
+
+
+@pytest.mark.parametrize("first,then", [(-11930.3, 11928.4),        # the camera's clock starts again
+                                        (35791.4, -35793.3)])       # the same, read by FFmpeg on a young connection
+def test_timestamps_that_leave_and_come_back_while_the_stream_goes_on_are_no_hole(monkeypatch, first, then):
+    """A Raspberry Pi 5's recording of 2026-12-07: the camera was sending 4.3 s late when its timestamps,
+    11930 s back since its clock had started again, came up to where they were.  Taken for a new connection,
+    that picture was put at the clock: 4.3 s without a picture in a file that had every picture, and the
+    picture that much behind the sound from there on."""
+    clock, tl = _clocked(monkeypatch)
+    pk = _late_camera(first, then)
+    outs = _feed(tl, clock, pk)
+    steps = [b - a for a, b in zip(outs, outs[1:])]
+    assert all(s == pytest.approx(0.1) for s in steps), [(i, round(s, 3)) for i, s in enumerate(steps) if abs(s - 0.1) > 0.001]
+    assert outs[-1] == pytest.approx(pk[-1][0], abs=0.01)          # and it is at the clock again, having caught up
+
+
+def test_the_sound_of_a_clock_that_starts_again_has_the_hole_the_camera_left(monkeypatch):
+    """The same moment in the sound: the camera leaves out 15 packets (2.4 s), sends the next one with a
+    timestamp 11928 s back, and the one after it, 0.6 s later as its packets come, where they were."""
+    clock, tl = _clocked(monkeypatch)
+    pk = [(i * 0.16, 70.0 + i * 0.16, 0.16) for i in range(50)]
+    t, ts = pk[-1][0], pk[-1][1]
+    pk += [(t + 2.56, ts + 2.56 - 11927.84, 0.16), (t + 3.19, ts + 2.72 + 0.3, 0.16), (t + 3.35, ts + 2.88 + 0.3, 0.16)]
+    outs = _feed(tl, clock, pk)
+    assert outs[50] - outs[49] == pytest.approx(2.56)
+    assert outs[51] - outs[50] == pytest.approx(0.16) and outs[52] - outs[51] == pytest.approx(0.16)
+
+
+def test_stream_that_was_left_out_is_a_gap_also_beyond_five_seconds(monkeypatch):
+    """Nothing comes for 20 s, then two seconds of pictures at once and, right behind them, pictures 15 s
+    on: what the sender held back and gave up.  The file was that far behind the clock: a gap, to the clock."""
+    clock, tl = _clocked(monkeypatch)
+    pk = [(i * 0.1, 50.0 + i * 0.1) for i in range(100)]
+    pk += [(30.0 + i * 0.001, 60.0 + i * 0.1) for i in range(20)]
+    pk += [(30.1 + i * 0.1, 77.0 + i * 0.1) for i in range(5)]
+    outs = _feed(tl, clock, pk)
+    assert outs[119] == pytest.approx(11.9)
+    assert outs[120] == pytest.approx(30.1) and outs[124] == pytest.approx(30.5)
+
+
+def test_a_file_that_jumps_ahead_is_put_at_the_clock_as_before(monkeypatch):
+    clock, tl = _clocked(monkeypatch, TimestampWatch(live=False))
+    outs = _feed(tl, clock, [(i * 0.1, 5.0 + i * 0.1) for i in range(20)] + [(2.5, 500.0), (2.6, 500.1)])
+    assert outs[20] == pytest.approx(2.5) and outs[21] == pytest.approx(2.6)
+
+
 def test_a_file_that_is_read_is_never_doubted(monkeypatch):
     clock, tl = _clocked(monkeypatch, TimestampWatch(live=False))
     outs = _feed(tl, clock, [(i * 0.1, 5.0 + i * 0.1) for i in range(20)]

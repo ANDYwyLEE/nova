@@ -548,7 +548,18 @@ class _Timeline:
     So: a step back with packets still arriving is no new connection; the stream goes on by its
     own step (the frame interval, the length of the audio frame).  A source that has done this
     is doubted (`watch`, shared with the other stream, the next segments and connections): from
-    then on a step that is not the stream's own is a gap only when the packets' arrival shows it."""
+    then on a step that is not the stream's own is a gap only when the packets' arrival shows it.
+
+    Timestamps that jump ahead while the stream goes on.  A camera whose clock starts again (a 32-bit
+    count that is full, every 3 h 19 min in four of the cameras here) sends its next packets with
+    timestamps 11930 s back and, from its next sender report on, where they were: a step back and,
+    seconds later, a jump ahead by as much; on a connection younger than that FFmpeg reads the same as a
+    jump of 35791 s ahead and then back.  Stream left out takes time: a jump ahead between two packets
+    that came one behind the other can be a gap only as far as the file is behind the clock, which it
+    is when the camera sends late.  A jump of more than that is one of the timestamps, and the stream
+    goes on by its own step.  (Put at the clock as a new connection is, the picture of a camera that
+    was sending 4.3 s late at that moment stood still for 4.3 s in the file and was that much behind
+    the sound up to the segment's end: a Raspberry Pi 5's recording, 2026-12-07.)"""
     MAX_JUMP = 5.0
     QUIET_S = 2.0       # a step back after this long without a packet is a new connection
 
@@ -585,6 +596,13 @@ class _Timeline:
         whole = abs(inc / self.step - round(inc / self.step)) * self.step < 0.001
         return whole and quiet >= 0.5 * dev
 
+    def _only_timestamps(self, inc, quiet, now):
+        """Is this jump ahead (beyond MAX_JUMP) more than the stream can have left out?  (See the class
+        comment.)  Not asked of a file that is read: there is no arrival to hold against its timestamps."""
+        if not (self.watch.live and self.step and quiet < self.QUIET_S):
+            return False
+        return inc - (now - self.last_out) > self.MAX_JUMP
+
     def map(self, src_t, dur=None):
         """The output time of a frame. `dur`: its length, where that says when the next one starts (audio)."""
         now = time.monotonic() - self.origin
@@ -599,7 +617,10 @@ class _Timeline:
             else:
                 inc = src_t - self.last_src
                 quiet = now - self.last_now if self.last_now is not None else 0.0
-                if inc > self.MAX_JUMP or (inc < -0.001 and (quiet >= self.QUIET_S or self.watch.keep)):
+                if inc > self.MAX_JUMP and self._only_timestamps(inc, quiet, now):
+                    self.watch.taken += 1
+                    self.src0, self.out0 = src_t, self.last_out + self.step
+                elif inc > self.MAX_JUMP or (inc < -0.001 and (quiet >= self.QUIET_S or self.watch.keep)):
                     self._anchor(src_t, now)
                 elif inc < -0.001:
                     # back, while the stream goes on: not a new connection (see the class comment)
