@@ -55,6 +55,11 @@ HWACCEL_DEDICATED_ONLY = {"qsv", "vulkan", "opencl"}
 # board's own decoder (V4L2's request API; docs/custom-ffmpeg.md): a 2160p picture took 6.5 ms of CPU on a
 # Pi 5 in place of 42 ms.  The wheels list it for no decoder.
 HWACCEL_WHERE_LISTED = {"drm"}
+# Decoders that are told the stream's pixel format before they are opened.  FFmpeg's own av1 decoder, which
+# decodes through a device and not otherwise, opened with a VideoToolbox or a VA-API device and then gave no
+# picture (VideoToolbox: "Invalid argument" for every second packet) until its context had the format the
+# demuxer knows (Apple M6; Intel UHD 770).  The other decoders are opened as they always were.
+PIX_FMT_FIRST = ("av1",)
 LISTED_CODECS = ("hevc", "h264", "vp9", "av1", "vp8", "mpeg2video")
 # Decoders that look for the stream's parameter sets (SPS/PPS, VPS) inside the packets only. A camera may
 # send them in the RTSP session description alone, where FFmpeg keeps them as extradata: h264_qsv then
@@ -105,6 +110,7 @@ PROBE_PORTS = {"rtsp": 554, "rtsps": 322, "rtmp": 1935, "rtmps": 443, "http": 80
 _CONNECT_IN_PROGRESS = {errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY,
                         getattr(errno, "WSAEWOULDBLOCK", 10035)}
 
+_NOT_IMPLEMENTED = getattr(av.error, "NotImplementedError", ())    # ENOSYS, as PyAV raises it
 HW_RETRY_S = 300.0          # a hardware decoder that failed is tried again after 5 min, then 10, 20, ...
 HW_RETRY_MAX_S = 3600.0
 GIVE_UP_KEYFRAMES = 3       # a decoder with no picture after this many keyframes has failed
@@ -250,6 +256,31 @@ def hwaccel_listed(codec, accel: str) -> bool:
 def listed_codecs(accel: str) -> list[str]:
     """The decoders among LISTED_CODECS that decode through a device of the type `accel` in this build."""
     return [name for name in LISTED_CODECS if hwaccel_listed(name, accel)]
+
+
+def codec_family(codec) -> str:
+    """What a decoder decodes, by the name FFmpeg's own decoder for it carries: "av1" for libdav1d, "vp9" for
+    libvpx-vp9, and the decoder's own name where it is FFmpeg's.  A GPU's separate decoders are named after it
+    (av1_cuvid, av1_qsv), not after the library that happens to decode the stream."""
+    try:
+        return codec.canonical_name or codec.name
+    except Exception:
+        return codec.name
+
+
+def hwaccel_decoder(codec, accel: str):
+    """The decoder a device of the type `accel` is attached to for a stream that `codec` decodes: `codec`
+    itself, or FFmpeg's own decoder for the same pictures where `codec` is a library's that takes no device.
+    AV1 is the case: FFmpeg hands an AV1 stream to libdav1d, which decodes on the CPU and nowhere else, while
+    its own `av1` decoder decodes through a device only (VideoToolbox on an Apple M3 or later, VA-API, D3D11,
+    NVDEC).  Left as it was, `--accel` with an AV1 camera ended in `cannot decode libdav1d` on every system."""
+    if hwaccel_listed(codec, accel):
+        return codec
+    try:
+        own = av.Codec(codec_family(codec), "r")
+    except Exception:
+        return codec
+    return own if own.name != codec.name and hwaccel_listed(own, accel) else codec
 
 
 def _decoder_candidates(accel: str, codec_name: str) -> list[str]:
@@ -728,6 +759,13 @@ class _VideoDecode:
             logging.info(f"[VideoWorker] {self.name} refused a picture ({_short_err(e)}): pictures are missing "
                          f"before it; it gets the stream again from the next key picture on")
             return []
+        if self.is_hw and not self.got and isinstance(e, _NOT_IMPLEMENTED):
+            # FFmpeg's word for "this device has no decoder for the stream", from the first packet on (its av1
+            # decoder with VideoToolbox on a Mac without one): software takes this very packet, where three
+            # key pictures of waiting for a picture would be six seconds and more without one
+            why = "; ".join(recent_av_errors(self.t_rejected - 1.0)) or _short_err(e)
+            self.fallback_sw(f"{self.name}: the device does not decode this stream ({why})", key)
+            return self.decode(packet) if key else []
         if self.errors < MAX_DECODE_ERRORS:
             return []
         # FFmpeg said why at the first of them, not at the last ("Unsupported sw format: yuvj420p")
@@ -1264,7 +1302,7 @@ class VideoWorker(QThread):
         Raspberry Pi 5's decoder is for HEVC, and the cameras beside it send H.264.  Said once for the
         camera, and asked again when it sends another codec.  None: it is worth trying."""
         a = self.accel.lower()
-        if a in HWACCEL_WHERE_LISTED and not hwaccel_listed(codec, a):
+        if a in HWACCEL_WHERE_LISTED and not hwaccel_listed(hwaccel_decoder(codec, a), a):
             return (f"this FFmpeg build decodes {' and '.join(listed_codecs(a))} through a {a.upper()} device, "
                     f"and the camera sends {codec.name}")
         if a == "v4l2m2m":
@@ -1348,19 +1386,21 @@ class VideoWorker(QThread):
     def _open_hw_decoder_on(self, base, codec_name):
         """_open_hw_decoder on the GPU self.gpu_idx names."""
         errors = []
+        family = codec_family(base.codec)        # "av1" where the stream's decoder is libdav1d
         # 1) dedicated HW decoder (h264_cuvid, hevc_qsv, h264_rkmpp, ...)
-        for d_name in _decoder_candidates(self.accel, codec_name):
+        for d_name in _decoder_candidates(self.accel, family):
             ctx, err = self._open_named_decoder(d_name, base)
             if ctx is not None:
                 return ctx, d_name, None
             errors.append(f"{d_name}: {err}")
         # 2) the standard decoder with a hardware device (vaapi, videotoolbox, d3d11va, dxva2, vdpau, cuda ...)
+        codec = hwaccel_decoder(base.codec, self.accel)
         if (self.accel in HWACCELS and self.accel not in HWACCEL_DEDICATED_ONLY
-                and (self.accel not in HWACCEL_WHERE_LISTED or hwaccel_listed(base.codec, self.accel))):
-            ctx, err = self._open_hwaccel_decoder(base)
+                and (self.accel not in HWACCEL_WHERE_LISTED or hwaccel_listed(codec, self.accel))):
+            ctx, err = self._open_hwaccel_decoder(base, codec)
             if ctx is not None:
-                return ctx, f"{codec_name} + {self.accel} hwaccel", None
-            errors.append(f"{codec_name} + {self.accel}: {err}")
+                return ctx, f"{codec.name} + {self.accel} hwaccel", None
+            errors.append(f"{codec.name} + {self.accel}: {err}")
         return None, None, "; ".join(errors) or f"no {self.accel} decoder for {codec_name}"
 
     def _open_named_decoder(self, name, base):
@@ -1384,28 +1424,32 @@ class VideoWorker(QThread):
             logging.debug(f"[VideoWorker] decoder {name} unavailable: {_hw_err(e)}")
             return None, _hw_err(e)
 
-    def _open_hwaccel_decoder(self, base):
-        """(ctx, None) or (None, reason): the stream's own decoder with --accel's device attached."""
+    def _open_hwaccel_decoder(self, base, codec=None):
+        """(ctx, None) or (None, reason): the stream's own decoder with --accel's device attached, or the
+        decoder hwaccel_decoder() names in its place."""
+        codec = codec or base.codec
         device = self._hw_device(self.accel)
         try:
             hw = HWAccel(device_type=self.accel, device=device, allow_software_fallback=False,
                          options=self.hw_opts or None)
-            ctx = av.CodecContext.create(base.codec, "r", hwaccel=hw)     # creates the device
+            ctx = av.CodecContext.create(codec, "r", hwaccel=hw)          # creates the device
         except Exception as e:
             logging.debug(f"[VideoWorker] {self.accel} device {device} unavailable: {_hw_err(e)}")
             return None, _hw_err(e)
         if not ctx.is_hwaccel:
-            return None, f"{self.accel} cannot decode {base.codec.name}"
+            return None, f"{self.accel} cannot decode {codec.name}"
         try:
             _copy_codec_params(ctx, base)
+            if codec.name in PIX_FMT_FIRST and base.pix_fmt:
+                ctx.pix_fmt = base.pix_fmt
             opts = _dec_opts_for(ctx, self.dec_opts)
             ctx.options.update(opts)
-            logging.debug(f"[VideoWorker] trying {base.codec.name} + {self.accel} device={device} options={ctx.options}")
+            logging.debug(f"[VideoWorker] trying {codec.name} + {self.accel} device={device} options={ctx.options}")
             ctx.open()
             _report_unused_dec(ctx, opts)
             return ctx, None
         except Exception as e:
-            logging.debug(f"[VideoWorker] {self.accel} hwaccel failed for {base.codec.name}: {_hw_err(e)}")
+            logging.debug(f"[VideoWorker] {self.accel} hwaccel failed for {codec.name}: {_hw_err(e)}")
             return None, _hw_err(e)
 
     def _frame_rate(self, video_stream):

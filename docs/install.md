@@ -51,7 +51,7 @@ Every combination below was run with real cameras, most of them recording severa
 | macOS 11 | MacBook Air 2013 (Intel HD Graphics 5000) | MacPorts, PySide6 6.7.3 ([older macOS](#macos)) | `videotoolbox` | `h264_videotoolbox` |
 | macOS 10.15 | MacBook Pro 2013 (Intel HD Graphics 4000, NVIDIA GeForce GT 650M) | [a script of its own](macos-catalina.md): FFmpeg, PyAV and two libraries of PySide6 6.4.3 built from source | `videotoolbox` (H.265 on the CPU: no hardware for it) | `h264_videotoolbox` |
 | macOS 15 | Intel iMac 2019 (Radeon Pro 555X) | MacPorts | `videotoolbox` | `h264_videotoolbox` |
-| macOS 27 | MacBook Pro with an Apple M6 (its own screen and an external one) | MacPorts | `videotoolbox` for H.264 and HEVC cameras | `h264_videotoolbox`, `hevc_videotoolbox` |
+| macOS 27 | MacBook Pro with an Apple M6 (its own screen and an external one) | MacPorts | `videotoolbox` for H.264 and HEVC cameras, and for an AV1 stream | `h264_videotoolbox`, `hevc_videotoolbox` |
 | any of them | none | wheel | software | `libx264` |
 | Debian 11 | NVIDIA ION (2010, `nouveau`) on an Atom D525 | wheel, PySide6 6.9.3 and numpy 2.3.5 ([older systems](#linux)) | software, on up to four threads | `libx264` with `-preset ultrafast` |
 | Debian 11 | the same card: `nouveau` with its firmware, and NVIDIA's driver 340.108 | [custom FFmpeg](custom-ffmpeg.md) ([an old NVIDIA card](#linux)) | `vaapi` and `vdpau` on `nouveau`, `vdpau` on NVIDIA's driver | `libx264` (the card has no encoder) |
@@ -61,7 +61,7 @@ Every combination below was run with real cameras, most of them recording severa
 | Raspberry Pi OS 13 | Raspberry Pi 4 B (4 GB; V3D, OpenGL 3.1) | wheel ([arm64](#linux)) | software; `v4l2m2m` (the board's H.264 decoder) where the stream is heavy: [arm64](#linux) | `h264_v4l2m2m`, the board's encoder (with `gpu_mem=256`: [arm64](#linux)); `libx264` |
 | Raspberry Pi OS 13 | Raspberry Pi 3 B+ (1 GB; VC4, OpenGL 2.1) | wheel ([arm64](#linux)) | software; `v4l2m2m` for a stream at 25 fps: [arm64](#linux) | `h264_v4l2m2m`, the board's encoder, for two cameras |
 
-Not run on hardware: an ARM board other than the Raspberry Pi 3 B+, 4 and 5 (the arm64 install runs on GitHub's ARM runners, without a camera), AV1 encoding on an Intel or AMD GPU (the ones above have no AV1 encoder).
+Not run on hardware: an ARM board other than the Raspberry Pi 3 B+, 4 and 5 (the arm64 install runs on GitHub's ARM runners, without a camera), AV1 encoding on an Intel or AMD GPU (the ones above have no AV1 encoder). No AV1 camera has been here either: AV1 decoding was run with a test stream sent over RTSP (1080p, 25 fps, 4 Mbit/s), with `cuda` on the RTX 4090, `qsv` and (custom FFmpeg) `vaapi` on the UHD 770 and `videotoolbox` on the M6, each in hardware; an Intel iMac, whose GPU has no AV1 decoder, was given the same pictures as a file, decoded them on the CPU and said why. Not run: AV1 with the Windows backends.
 
 The Linux commands of the next section are also run as written, by an ordinary user, in a fresh image of every distribution named there (Python 3.12 to 3.14; Ubuntu and Debian on arm64 as well; Debian 12 and Ubuntu 22.04 with a Python from uv, Debian 12 on arm64 with PySide6 6.8.0.2 besides) and with Python 3.15 on Debian 13, each week: install, `nova doctor`, a recording through the launcher, a window on a virtual screen and the tests.
 
@@ -244,7 +244,9 @@ pip install --no-build-isolation . && cd ..
 **macOS 14 Sonoma or later** takes the lines below as they are, on an Intel Mac and on Apple Silicon: the wheels of PySide6 6.12, and of `av` for Apple Silicon, are built for macOS 14 (`macosx_14_0`; every M-series Mac can run it). **An Intel Mac that ends at macOS 11 Big Sur, 12 Monterey or 13 Ventura** takes an older PySide6 with one more line: *Older macOS* below. **macOS 10.15 Catalina** cannot take these lines (Qt and the `av` wheel are built for macOS 11 and later); one script builds what is missing there, on a page of its own: [macOS 10.15 Catalina](macos-catalina.md). Python 3.12 or newer; the tests run with 3.15 on GitHub's Apple Silicon runner (`pip` compiles PyOpenGL-accelerate for it, with Xcode's tools). Older PyAV releases had no macOS wheels at all (before 12.0, March 2024) or shipped FFmpeg without VideoToolbox (12.0 to 12.2); since 12.3 the wheel has VideoToolbox, so a custom FFmpeg build is only needed for SRT.
 
 ```bash
-xcode-select --install
+xcode-select --install                         # Xcode's command line tools: the compiler, git
+# MacPorts itself: the installer for your macOS version, from https://www.macports.org/install.php
+export PATH=/opt/local/bin:/opt/local/sbin:$PATH   # MacPorts' folder: `port` and `python3.12` are there
 sudo port install portaudio python312          # MacPorts (any python3xx >= 3.12)
 git clone https://github.com/ANDYwyLEE/nova.git && cd nova
 python3.12 -m venv venv && . venv/bin/activate
@@ -255,6 +257,8 @@ cp cameras.example.ini cameras.ini && chmod 600 cameras.ini && ./nova start   # 
 ```
 
 Checked with exactly these commands on an Intel iMac (2019, macOS 15.7, MacPorts; 2026-11-10, the tests and a camera in a window again on 2026-11-20, macOS 15.8.3) and on a MacBook Pro with an Apple M6 (macOS 27.0, MacPorts 2.12.7; 2026-11-30, the tests and cameras in windows again on 2026-12-03, macOS 27.2.1), a machine that had neither Xcode's tools nor MacPorts before: from `git clone` to the last package took 18 seconds there, `nova doctor` and the tests pass, and its cameras decode and record through VideoToolbox. GitHub's Apple Silicon runner has the tests every week.
+
+**MacPorts and the `PATH`.** `xcode-select --install` brings Apple's compiler and nothing of MacPorts: MacPorts has an installer of its own for every macOS version (the page above lists them by the name of the macOS; take the one for yours), and everything it installs goes into `/opt/local`. Its installer writes that folder into a shell profile for the Terminal windows opened after it, and that does not reach every shell: on two of the Macs here a new window answered `port: command not found` (on one the line was in `.bash_profile`, which zsh, the shell of every account made since macOS 10.15, does not read; on the other the installer had been started from a script and wrote nothing). Hence the `export` line above; it holds for the window it is typed in, and the install needs no more than that: Nova runs from its venv afterwards and does not look for MacPorts on the `PATH`. For `port` in every new window: `echo 'export PATH=/opt/local/bin:/opt/local/sbin:$PATH' >> ~/.zprofile`.
 
 **Older macOS** (an Intel Mac that ends at macOS 11, 12 or 13): PySide6's wheels are built for macOS 14 since 6.12, for macOS 13 up to 6.11, for macOS 12 up to 6.9 and for macOS 11 up to 6.7, so there `pip` ends the line above with `No matching distribution found for PySide6_Essentials==6.12.0` (or `shiboken6==6.12.0`). Everything else installs as it is pinned. In place of that line:
 

@@ -30,7 +30,7 @@ def _worker(url="file.mp4", accel=None, gpu=None, headless=True):
 
 
 def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv420p", size=(320, 180), fmt=None,
-                corrupt_video=(), corrupt_audio=(), gop=25, skip_video=0, cut_video=(), bframes=0):
+                corrupt_video=(), corrupt_audio=(), gop=25, skip_video=0, cut_video=(), bframes=0, options=None):
     """H.264 (or another codec) + optional AAC, written with PyAV.  corrupt_*: 1-based packet numbers
     whose payload is replaced by garbage after encoding (a damaged packet as a camera might send).
     skip_video: the first video packets are left out (a stream joined between two key pictures).
@@ -43,6 +43,8 @@ def _write_clip(path, *, frames=75, audio_s=None, codec="libx264", pix_fmt="yuv4
         v.width, v.height, v.pix_fmt = w, h, pix_fmt
         if codec == "libx264":
             v.codec_context.options = {"preset": "ultrafast", "g": str(gop), **({"bf": str(bframes)} if bframes else {})}
+        elif options:
+            v.codec_context.options = dict(options)
         a = None
         if audio_s:
             a = out.add_stream("aac", rate=48000)
@@ -301,6 +303,37 @@ def test_hw_without_frames_switches_to_software_in_session(qapp):
     out = dec.decode(_pkt(pts, key=True))                 # 4th keyframe: software takes it
     assert not dec.is_hw and dec.ctx is sw and [f.pts for f in out] == [pts]
     assert "produced no frames after 3 keyframes" in w._hw_fail
+
+
+def test_a_device_without_a_decoder_for_the_stream_leaves_the_first_packet_to_software(qapp):
+    """FFmpeg's av1 decoder with a device that has no AV1 decoder (VideoToolbox on an Intel iMac) opens and
+    then answers every packet "Function not implemented": no picture is waited for, none is lost."""
+    def none_here(pkt):
+        raise av.error.NotImplementedError(78, "Function not implemented")
+
+    w = _worker(accel="videotoolbox")
+    hw, sw = FakeCtx("av1", out=none_here), FakeCtx()
+    dec, _ = _decode(w, sw, [(hw, "av1 + videotoolbox hwaccel", None)])
+    dec.open()
+    assert dec.is_hw
+    assert [f.pts for f in dec.decode(_pkt(0, key=True))] == [0]
+    assert not dec.is_hw and dec.ctx is sw and len(hw.fed) == 1
+    assert "the device does not decode this stream" in w._hw_fail
+    # a decoder that was decoding the camera and says so once is not left for it
+    w = _worker(accel="cuda")
+    said = []
+
+    def once(pkt):
+        if pkt.pts == 3 and not said:
+            said.append(1)
+            raise av.error.NotImplementedError(38, "Function not implemented")
+        return [_frame(pkt.pts)]
+    hw, sw = FakeCtx("h264_cuvid", out=once), FakeCtx()
+    dec, _ = _decode(w, sw, [(hw, "h264_cuvid", None)])
+    dec.open()
+    for i in range(6):
+        dec.decode(_pkt(i, key=(i == 0)))
+    assert dec.is_hw and w._hw_fail is None
 
 
 def test_hw_decode_errors_switch_to_software(qapp):
@@ -725,6 +758,86 @@ def test_a_video_packet_without_a_decoding_time_is_decoded(qapp, tmp_path):
     assert w._session_frames >= 72                                           # the last ones wait in the decoder
 
 
+AV1_ENCODER = "libsvtav1"
+
+
+def _av1_clip(path, size=(640, 360)):
+    if AV1_ENCODER not in av.codecs_available or "libdav1d" not in av.codecs_available:
+        pytest.skip("this FFmpeg build has no libsvtav1 to make an AV1 clip with, or no libdav1d to read it")
+    return _write_clip(path, frames=75, codec=AV1_ENCODER, size=size, options={"preset": "12", "g": "25"})
+
+
+def test_a_gpu_decoder_is_looked_up_by_what_the_stream_is_not_by_the_library_that_decodes_it(qapp, tmp_path, monkeypatch):
+    """FFmpeg hands an AV1 stream to libdav1d.  Nova asked for `libdav1d_cuvid`, which no build has, then gave
+    libdav1d a device it cannot use: `--accel` with an AV1 camera ended in `cuda cannot decode libdav1d` and
+    the CPU on every system (RTX 4090, Apple M6)."""
+    dav1d = SimpleNamespace(name="libdav1d", canonical_name="av1")
+    assert videoworker.codec_family(dav1d) == "av1"
+    assert videoworker.codec_family(av.Codec("h264", "r")) == "h264"
+    assert videoworker.codec_family(SimpleNamespace(name="h264")) == "h264"         # a codec object without the name
+    monkeypatch.setattr(videoworker, "CODECS_AVAILABLE", {"av1", "libdav1d", "av1_cuvid", "h264", "h264_cuvid"})
+    clip = _av1_clip(tmp_path / "av1.mkv")
+    with av.open(str(clip)) as c:
+        base = c.streams.video[0].codec_context
+        assert base.codec.name == "libdav1d"                         # what PyAV 19 gives an AV1 stream
+        w = _worker(str(clip), accel="cuda")
+        asked = []
+        w._open_named_decoder = lambda name, b: (asked.append(name), (None, "not here"))[1]
+        w._open_hwaccel_decoder = lambda b, codec=None: (asked.append(f"{codec.name} + device"), (None, "nor this"))[1]
+        ctx, name, err = w._open_hw_decoder_on(base, "libdav1d")
+    assert asked[0] == "av1_cuvid" and ctx is None and "av1_cuvid: not here" in err
+
+
+def test_a_device_goes_to_ffmpeg_s_own_decoder_where_the_stream_s_is_a_library_s(monkeypatch):
+    """VideoToolbox, VA-API, D3D11: a device is attached to a decoder that lists it.  libdav1d lists none;
+    FFmpeg's own `av1` decoder, which decodes through a device and not otherwise, does."""
+    listed = {("av1", "videotoolbox"), ("h264", "videotoolbox")}
+    monkeypatch.setattr(videoworker, "hwaccel_listed",
+                        lambda codec, accel: (getattr(codec, "name", codec), accel) in listed)
+    dav1d, h264 = av.Codec("libdav1d", "r") if "libdav1d" in av.codecs_available else None, av.Codec("h264", "r")
+    assert videoworker.hwaccel_decoder(h264, "videotoolbox") is h264
+    assert videoworker.hwaccel_decoder(h264, "vaapi") is h264               # nothing better to offer: as before
+    if dav1d is not None and "av1" in av.codecs_available:
+        assert videoworker.hwaccel_decoder(dav1d, "videotoolbox").name == "av1"
+        assert videoworker.hwaccel_decoder(dav1d, "vaapi") is dav1d         # this build's av1 lists no VA-API
+
+
+def test_ffmpeg_s_av1_decoder_has_the_pixel_format_when_it_is_opened(qapp, monkeypatch):
+    """Without it the decoder opened with its device and then refused every packet ("Invalid argument"): seen
+    with VideoToolbox on an Apple M6 and with VA-API on an Intel UHD 770.  Other decoders are opened as before."""
+    opened = []
+
+    class Ctx:
+        is_hwaccel, pix_fmt, options = True, None, {}
+        def open(self): opened.append((self.name, self.pix_fmt))
+
+    def create(codec, mode, hwaccel=None):
+        ctx = Ctx()
+        ctx.name = codec.name
+        return ctx
+    monkeypatch.setattr(videoworker, "HWAccel", lambda **kw: object())
+    monkeypatch.setattr(videoworker.av.CodecContext, "create", staticmethod(create))
+    monkeypatch.setattr(videoworker, "_dec_opts_for", lambda ctx, opts: {})
+    monkeypatch.setattr(videoworker, "_report_unused_dec", lambda ctx, opts: None)
+    w = _worker(accel="videotoolbox")
+    base = SimpleNamespace(codec=SimpleNamespace(name="libdav1d"), width=640, height=360, extradata=None, pix_fmt="yuv420p")
+    assert w._open_hwaccel_decoder(base, SimpleNamespace(name="av1"))[0] is not None
+    base.codec = SimpleNamespace(name="av1")                    # a build without libdav1d: the stream's own decoder
+    assert w._open_hwaccel_decoder(base)[0] is not None
+    base.codec = SimpleNamespace(name="h264")
+    assert w._open_hwaccel_decoder(base)[0] is not None
+    assert opened == [("av1", "yuv420p"), ("av1", "yuv420p"), ("h264", None)]
+
+
+def test_an_av1_stream_without_a_gpu_for_it_is_decoded_by_the_library(qapp, tmp_path, caplog):
+    clip = _av1_clip(tmp_path / "av1.mkv")
+    caplog.set_level(logging.INFO)
+    w = _worker(str(clip))
+    with av.open(str(clip)) as c:
+        w._stream_loop(c, "clip")
+    assert w._session_frames >= 70 and _said(caplog, "First frame (libdav1d, SW")
+
+
 @pytest.mark.skipif(not os.getenv("NOVA_TEST_GPU"), reason="set NOVA_TEST_GPU=<index> to test NVDEC on that GPU")
 def test_cuvid_on_a_real_gpu(qapp, clip, caplog):
     gpu = os.environ["NOVA_TEST_GPU"]
@@ -747,6 +860,33 @@ def test_cuvid_on_a_real_gpu(qapp, clip, caplog):
         bad._stream_loop(c, "clip")
     assert bad._hw_fail is None and bad.gpu_idx == 0 and bad._session_frames >= 70
     assert _said(caplog, "GPU 99 (--gpu / NOVA_GPU_DEVICES) does not open on this machine; using GPU 0")
+
+
+@pytest.mark.skipif(not os.getenv("NOVA_TEST_GPU"), reason="set NOVA_TEST_GPU=<index> to test NVDEC on that GPU")
+def test_an_av1_stream_on_a_real_nvidia_gpu(qapp, tmp_path, caplog):
+    """An RTX 30 or later decodes AV1; an older card refuses and libdav1d decodes, with the reason in the log."""
+    clip = _av1_clip(tmp_path / "av1.mkv")
+    caplog.set_level(logging.INFO)
+    w = _worker(str(clip), accel="cuda", gpu=os.environ["NOVA_TEST_GPU"])
+    with av.open(str(clip)) as c:
+        w._stream_loop(c, "clip")
+    assert w._session_frames >= 65
+    assert _said(caplog, "First frame (av1_cuvid, HW) pix_fmt=nv12") or \
+        (_said(caplog, "No working HW decoder for --accel=cuda (av1_cuvid") and _said(caplog, "First frame (libdav1d, SW"))
+
+
+@pytest.mark.skipif(not os.environ.get("NOVA_TEST_MAC"), reason="set NOVA_TEST_MAC=1 on a Mac to test its VideoToolbox")
+def test_an_av1_stream_on_a_real_mac(qapp, tmp_path, caplog):
+    """An Apple M3 or later decodes AV1 in hardware (seen on an M6); every other Mac has no AV1 decoder, and
+    there VideoToolbox refuses the stream and libdav1d decodes it, with the reason in the log."""
+    clip = _av1_clip(tmp_path / "av1.mkv")
+    caplog.set_level(logging.INFO)
+    w = _worker(str(clip), accel="videotoolbox")
+    with av.open(str(clip)) as c:
+        w._stream_loop(c, "clip")
+    assert w._session_frames >= 65
+    assert _said(caplog, "First frame (av1 + videotoolbox hwaccel, HW)") or \
+        (_said(caplog, "av1 + videotoolbox") and _said(caplog, "First frame (libdav1d, SW"))
 
 
 @pytest.mark.skipif(not os.environ.get("NOVA_TEST_MAC"), reason="set NOVA_TEST_MAC=1 on a Mac to test its VideoToolbox")
