@@ -30,7 +30,7 @@ supports any more: a bug report with the script's last lines and `./nova doctor`
 Running it again skips what is already built.
 
 ```bash
-xcode-select --install                                   # Xcode's command line tools (the compiler)
+xcode-select --install                                   # Xcode's command line tools (the compiler; "already installed" is fine)
 curl -LsSf https://astral.sh/uv/install.sh | sh          # uv: Python 3.12 without sudo (python.org's or MacPorts' 3.12: not tried)
 ~/.local/bin/uv python install 3.12
 git clone https://github.com/ANDYwyLEE/nova.git && cd nova
@@ -39,6 +39,9 @@ tools/catalina/macos-catalina.sh                         # 10 to 14 minutes on t
 python nova.py --opengl --accel videotoolbox -i rtsp://...
 cp cameras.example.ini cameras.ini && chmod 600 cameras.ini && ./nova start
 ```
+
+The tests: `pip install pytest`, then `python -m pytest`. `pip install -r requirements-dev.txt` stops with `No matching
+distribution found for PySide6_Essentials==6.12.0`: it names `requirements.txt`, whose PySide6 has no wheel for 10.15.
 
 After a `git pull` that changes `requirements.txt` (a new pin of any package), run the script again: it installs the
 pins as they are now and skips what it has built.
@@ -52,7 +55,13 @@ and NVIDIA GeForce GT 650M, 8 GB, macOS 10.15.8; 2026-12-06: the script from a f
 iMac (21.5-inch, Late 2012): Core i5 at 2.7 GHz (four cores), NVIDIA GeForce GT 640M, 16 GB, macOS 10.15.8;
 2026-12-07, the lines above typed as they stand: the script took 13 min 48 s (FFmpeg's build 8 of them) and ended
 with `Nova can start: Qt 6.4.3 / FFmpeg 9.0.2`; `nova find` listed the cameras of the network, one was added by it
-and `nova start` showed it in a window.
+and `nova start` showed it in a window. The same evening again from nothing, with MacPorts, uv, Nova, `~/nova-deps`
+and pip's cache removed and the Xcode tools kept: the lines as they stand in a new login shell, with macOS's own
+`curl` (7.64.1) and uv 0.13.13; the script took 13 min 9 s, `nova doctor` was clean, the tests passed (739, 48
+skipped, in 2.5 minutes) and a camera played in a window.
+
+macOS's firewall, where it is on, may ask once whether `python3.12` may accept incoming connections: either answer
+does, see the [install guide](install.md#macos).
 
 Two things the lines print there that need nothing done: uv says `~/.local/bin` is not on your `PATH` (the lines name
 that folder in full), and NASM's `configure` warns twice that it cannot build its man pages (`No asciidoc package
