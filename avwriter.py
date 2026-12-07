@@ -559,7 +559,16 @@ class _Timeline:
     is when the camera sends late.  A jump of more than that is one of the timestamps, and the stream
     goes on by its own step.  (Put at the clock as a new connection is, the picture of a camera that
     was sending 4.3 s late at that moment stood still for 4.3 s in the file and was that much behind
-    the sound up to the segment's end: a Raspberry Pi 5's recording, 2026-12-07.)"""
+    the sound up to the segment's end: a Raspberry Pi 5's recording, 2026-12-07.)
+
+    One stream that pauses while the other goes on.  At such a restart the camera leaves out two to
+    four seconds of sound and sends the next packet with timestamps that say nothing about the pause.
+    The clock says where that packet belongs only in a file that is at the clock; a file is ahead of it
+    in the first segment of a connection (the seconds FFmpeg read while it opened the stream come at
+    once) and behind it while the camera sends late.  So a stream that comes back after QUIET_S while
+    its peer kept arriving, and was not itself put at the clock in between (that is a new connection:
+    both start again, next to each other), comes back as far on as the peer has got in the file
+    meanwhile: sound and picture stay as far apart as they were before the pause."""
     MAX_JUMP = 5.0
     QUIET_S = 2.0       # a step back after this long without a packet is a new connection
 
@@ -576,12 +585,23 @@ class _Timeline:
         self.held = False               # the last frame was held back to the clock (see map): drop it
         self.catching = False
         self.peer = None                # the writer's other timeline (see the class comment)
+        self.anchored = 0.0             # when this stream was last put at the clock (_anchor)
+        self._peer_out = None           # where the other stream was in the file when this one's last packet came
         self.watch = watch or TimestampWatch()
 
     def _anchor(self, src_t, now):
         # to the wall clock, but never behind what was already written, here or in the other stream
         written = max(self.last_out, self.peer.last_out) if self.peer else self.last_out
-        self.src0, self.out0 = src_t, max(now, written)
+        out = max(now, written)
+        p = self.peer
+        if (p is not None and self.watch.live and self.last_now is not None and self._peer_out is not None
+                and p.last_now is not None and now - self.last_now >= self.QUIET_S
+                and now - p.last_now < self.QUIET_S and p.anchored <= self.last_now):
+            # this stream was away while the other went on, on one connection: it comes back as far on
+            # as the other has got in the file meanwhile (see the class comment)
+            out = self.last_out + max(p.last_out - self._peer_out, 0.0)
+        self.src0, self.out0 = src_t, out
+        self.anchored = now
 
     def _own_step(self, inc, quiet, audio):
         """Is this step of the timestamps one to write as it is?  (Asked of a doubted source only.)"""
@@ -652,6 +672,8 @@ class _Timeline:
                 out = now
         self.last_now = now
         self.last_out = out
+        if self.peer is not None:
+            self._peer_out = self.peer.last_out
         return out
 
 def _src_time(frame):

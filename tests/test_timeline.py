@@ -269,6 +269,43 @@ def test_the_sound_of_a_clock_that_starts_again_has_the_hole_the_camera_left(mon
     assert outs[51] - outs[50] == pytest.approx(0.16) and outs[52] - outs[51] == pytest.approx(0.16)
 
 
+def _pair(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr("avwriter.time.monotonic", clock)
+    v, a = _Timeline(clock()), _Timeline(clock())
+    v.peer, a.peer = a, v
+    return clock, v, a
+
+
+@pytest.mark.parametrize("opening", [0.0, 3.0])
+@pytest.mark.parametrize("picture_late", [0.0, 6.0])
+def test_the_sound_that_pauses_alone_comes_back_as_far_on_as_the_picture_went(monkeypatch, opening, picture_late):
+    """The camera leaves out 2.4 s of sound at its clock restart while the picture goes on.  The hole is
+    2.4 s where the file is at the clock, where it is ahead of it (`opening`: the seconds FFmpeg read while
+    it opened the stream arrive at once; the hole was 0.84 s in such a file, the sound 1.5 s early after
+    it) and where the picture comes late (it is behind the clock, and the sound does not belong next to it)."""
+    clock, v, a = _pair(monkeypatch)
+    events = []                                                     # (arrival, stream, timestamp)
+    for i in range(300):                                            # 30 s of picture, 10 a second
+        t = i * 0.1
+        late = picture_late if t >= 10 else 0.0                     # from second 10 the pictures come late
+        events.append((max(t - opening, 0.0) + late if t >= opening else 0.0, "v", 50.0 + t))
+    for i in range(125):                                            # 20 s of sound ...
+        t = i * 0.16
+        events.append((max(t - opening, 0.0), "a", 70.0 + t))
+    for i in range(30):                                             # ... 2.4 s left out, timestamps 11928 s back
+        t = 20.0 + 2.4 + i * 0.16
+        events.append((t - opening, "a", 70.0 + t - 11928.0))
+    outs = {"v": [], "a": []}
+    for arrival, kind, ts in sorted(events, key=lambda e: e[0]):
+        clock.t = 1000.0 + arrival
+        outs[kind].append((v.map(ts) if kind == "v" else a.map(ts, 0.16)))
+    steps = [round(b - x, 3) for x, b in zip(outs["a"], outs["a"][1:])]
+    assert steps.count(0.16) == len(steps) - 1, sorted(set(steps))
+    assert max(steps) == pytest.approx(2.4 + 0.16, abs=0.11)        # as far as the picture went on meanwhile
+    assert all(b - x == pytest.approx(0.1) for x, b in zip(outs["v"], outs["v"][1:]))
+
+
 def test_stream_that_was_left_out_is_a_gap_also_beyond_five_seconds(monkeypatch):
     """Nothing comes for 20 s, then two seconds of pictures at once and, right behind them, pictures 15 s
     on: what the sender held back and gave up.  The file was that far behind the clock: a gap, to the clock."""
