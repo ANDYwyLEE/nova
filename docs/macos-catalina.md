@@ -48,8 +48,10 @@ distribution found for PySide6_Essentials==6.12.0`: it names `requirements.txt`,
 `xcode-select --install` has macOS's installer of the tools (Install Command Line Developer Tools) download Command
 Line Tools for Xcode 12.4 (440 MB) from Apple's Software Update and install them (on the iMac below: under three
 minutes). Where they are already there it says `command line tools are already installed`, and the next line goes on.
-**MacPorts is not used on this page**: nothing of it is needed and no `/opt/local` appears. (The [install guide](install.md#macos)'s
-lines need it, from its own `.pkg` per macOS version.)
+**No MacPorts on this page.** The [install guide](install.md#macos) takes two things from MacPorts, Python 3.12 and
+PortAudio; here Python comes from uv and the script builds PortAudio (with FFmpeg and the rest) into `~/nova-deps`, so
+nothing is taken from `/opt/local`. Run on the iMac below with MacPorts removed and no `/opt/local` at all. A MacPorts
+that is there for something else does no harm.
 
 After a `git pull` that changes `requirements.txt` (a new pin of any package), run the script again: it installs the
 pins as they are now and skips what it has built.
