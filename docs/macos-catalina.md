@@ -30,7 +30,7 @@ supports any more: a bug report with the script's last lines and `./nova doctor`
 Running it again skips what is already built.
 
 ```bash
-xcode-select --install                                   # Xcode's command line tools (the compiler): a window, Install downloads them
+xcode-select --install                                   # Xcode's command line tools (the compiler), downloaded from Apple
 curl -LsSf https://astral.sh/uv/install.sh | sh          # uv: Python 3.12 without sudo (python.org's or MacPorts' 3.12: not tried)
 ~/.local/bin/uv python install 3.12
 git clone https://github.com/ANDYwyLEE/nova.git && cd nova
@@ -44,9 +44,11 @@ python nova.py --opengl --accel videotoolbox -i rtsp://...
 The tests: `pip install pytest`, then `python -m pytest`. `pip install -r requirements-dev.txt` stops with `No matching
 distribution found for PySide6_Essentials==6.12.0`: it names `requirements.txt`, whose PySide6 has no wheel for 10.15.
 
-`xcode-select --install` opens a window of macOS's: Install, then the licence, and macOS downloads Command Line Tools for
-Xcode 12.4 (440 MB) from Apple's Software Update and installs them (on the iMac below: under three minutes). Where
-they are already there it says `command line tools are already installed`, and the next line goes on.
+`xcode-select --install` has macOS's installer of the tools (Install Command Line Developer Tools) download Command
+Line Tools for Xcode 12.4 (440 MB) from Apple's Software Update and install them (on the iMac below: under three
+minutes). Where they are already there it says `command line tools are already installed`, and the next line goes on.
+**MacPorts is not used on this page**: nothing of it is needed and no `/opt/local` appears. (The [install guide](install.md#macos)'s
+lines need it, from its own `.pkg` per macOS version.)
 
 After a `git pull` that changes `requirements.txt` (a new pin of any package), run the script again: it installs the
 pins as they are now and skips what it has built.

@@ -245,7 +245,8 @@ pip install --no-build-isolation . && cd ..
 
 ```bash
 xcode-select --install                         # Xcode's command line tools: the compiler, git
-# MacPorts itself: the installer for your macOS version, from https://www.macports.org/install.php
+# MacPorts is no command: download its .pkg for your macOS version from https://www.macports.org/install.php
+# and open it (xcode-select does not bring it; /opt/local is there only after this .pkg)
 export PATH=/opt/local/bin:/opt/local/sbin:$PATH   # MacPorts' folder: `port` and `python3.12` are there
 sudo port install portaudio python312          # MacPorts (any python3xx >= 3.12)
 git clone https://github.com/ANDYwyLEE/nova.git && cd nova
