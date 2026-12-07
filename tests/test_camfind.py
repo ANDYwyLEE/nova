@@ -493,6 +493,57 @@ def test_the_first_cameras_ini_is_made_from_the_template(tmp_path):
     assert other.read_text() == "[defaults]\nopts =\n\n[a]\nurl = rtsp://192.0.2.7/x\n"
 
 
+_EXAMPLE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cameras.example.ini")
+
+
+def _machine(monkeypatch, system, gpus=(), devices=()):
+    import util
+    import av.codec.hwaccel as hw
+    monkeypatch.setattr(util, "MAC", system == "mac")
+    monkeypatch.setattr(util, "LINUX", system == "linux")
+    monkeypatch.setattr(util, "WINDOWS", system == "windows")
+    monkeypatch.setattr(util, "MSYS", False)
+    monkeypatch.setattr(util, "WSL", False)
+    monkeypatch.setattr(util, "pci_gpus", lambda *a, **k: list(gpus))
+    monkeypatch.setattr(util, "windows_gpus", lambda: list(gpus))
+    monkeypatch.setattr(hw, "hwdevices_available", lambda: list(devices))
+
+
+@pytest.mark.parametrize("system,gpus,devices,accel", [
+    ("mac", [("NVIDIA", "10de:0fd4", "")], ["videotoolbox"], "videotoolbox"),     # an iMac of 2012: its NVIDIA card is not CUDA's here
+    ("mac", [], ["videotoolbox"], "videotoolbox"),
+    ("linux", [("NVIDIA", "10de:2684", "nvidia")], ["cuda", "vaapi"], "cuda"),
+    ("linux", [("NVIDIA", "10de:2684", "nouveau")], ["cuda", "vaapi"], None),      # NVIDIA's decoder needs NVIDIA's driver
+    ("linux", [("Intel", "8086:a780", "i915")], ["cuda", "vaapi", "qsv"], None),   # Quick Sync is left to the user
+    ("linux", [("NVIDIA", "10de:2684", "nvidia")], ["vaapi"], None),               # an FFmpeg without NVIDIA's decoder
+    ("windows", [("NVIDIA", "10de:2684", "nvlddmkm")], ["cuda", "d3d11va"], "cuda"),
+    ("windows", [("AMD", "1002:1638", "amdwddmg")], ["cuda", "d3d11va"], "d3d11va"),
+])
+def test_a_new_cameras_ini_gets_the_preset_for_this_machine(tmp_path, monkeypatch, system, gpus, devices, accel):
+    """The template's preset in use is Linux with NVIDIA.  nova find wrote it as it is on an iMac of 2012, whose
+    camera then said `--accel cuda is not in use (this FFmpeg build was made without cuda (it has:
+    videotoolbox)): decoded on the CPU`."""
+    _machine(monkeypatch, system, gpus, devices)
+    assert camfind.preset_accel() == accel
+    ini = tmp_path / "cameras.ini"
+    assert camfind.add_camera(str(ini), "cam7", "", "rtsp://192.0.2.7/live", _EXAMPLE) is True
+    active = [l for l in ini.read_text().splitlines() if l.startswith("opts")]
+    assert len(active) == 1
+    assert (f"--accel {accel} " in active[0]) if accel else "--accel" not in active[0]
+    import cams
+    defaults, env, listed = cams.load(str(ini), quiet=True)
+    assert defaults["opts"] == active[0].split("=", 1)[1].strip() and [c.id for c in listed] == ["cam7"]
+    assert camfind.active_opts(str(ini)) == defaults["opts"]
+
+
+def test_a_template_without_a_preset_for_the_machine_is_taken_as_it_is():
+    text = "[defaults]\n; one\nopts = --accel cuda\n; opts = --accel qsv\n[env]\n"
+    assert camfind.fit_preset(text, "videotoolbox") == text
+    assert camfind.fit_preset(text, "cuda") == text
+    assert camfind.fit_preset(text, "qsv") == "[defaults]\n; one\n; opts = --accel cuda\nopts = --accel qsv\n[env]\n"
+    assert camfind.fit_preset("[env]\nX = 1\n", None) == "[env]\nX = 1\n"
+
+
 def test_ids_and_the_cameras_already_listed():
     taken = ["defaults", "env", "Yard", "cam7"]
     assert camfind.id_refusal("porch", taken) is None and camfind.id_refusal("포치", taken) is None
@@ -533,11 +584,11 @@ class Talk:
         return "\n".join(self.out)
 
 
-def _find(tmp_path, talk, devices, monkeypatch, cameras=(), interactive=True, words=()):
+def _find(tmp_path, talk, devices, monkeypatch, cameras=(), interactive=True, words=(), example=None):
     monkeypatch.setattr(camfind, "search", lambda hosts, own=(): devices)
     monkeypatch.setattr(camfind, "local_networks", lambda: [ipaddress.ip_interface("192.0.2.10/24")])
     monkeypatch.setattr(camfind, "_resolver", lambda *a: None)
-    return camfind.main(str(tmp_path / "cameras.ini"), list(words), list(cameras), str(tmp_path / "none.ini"),
+    return camfind.main(str(tmp_path / "cameras.ini"), list(words), list(cameras), example or str(tmp_path / "none.ini"),
                         out=talk.say, ask=talk.ask, ask_hidden=talk.ask, interactive=interactive)
 
 
@@ -556,6 +607,17 @@ def test_find_lists_asks_and_adds(tmp_path, camera, monkeypatch):
     assert "the camera refused this user name and password" in talk.text and two.refused == 1 and one.refused == 0
     assert "2 added. nova start cam1 opens the first" in talk.text
     assert 'Numbers ("all" for the 2 new; Enter: none)' in talk.asked[0] and "these 2 cameras" in talk.asked[1]
+
+
+def test_the_line_that_says_cameras_ini_was_made_names_its_opts(tmp_path, camera, monkeypatch):
+    monkeypatch.setattr(camfind, "preset_accel", lambda: "videotoolbox")
+    talk = Talk("1", "", "secret", "", "")
+    assert _find(tmp_path, talk, [_device(camera())], monkeypatch, example=_EXAMPLE) == 0
+    assert ("added [cam1] to cameras.ini (made from cameras.example.ini; for this machine its [defaults] has "
+            "opts = --opengl --accel videotoolbox -f 30 -l ERROR: the other presets are there as comments)") in talk.text
+    talk = Talk("1", "", "secret", "", "")                    # a second camera: the file is there, nothing about it
+    assert _find(tmp_path, talk, [_device(camera())], monkeypatch, example=_EXAMPLE) == 0
+    assert "added [cam1_2] to cameras.ini\n" in talk.text + "\n" and "made from" not in talk.text
 
 
 def test_find_marks_the_cameras_it_has_and_adds_nothing_unasked(tmp_path, camera, monkeypatch):

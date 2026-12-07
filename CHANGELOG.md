@@ -1,5 +1,11 @@
 # Changelog
 
+
+## 2026-12-07 — `nova find` writes a new cameras.ini with the preset for the machine
+
+- **A new `cameras.ini` from `nova find` had the template's preset in use, Linux with NVIDIA, on every machine.** On an iMac of 2012 (macOS 10.15, NVIDIA GeForce GT 640M) the cameras it added said `--accel cuda is not in use (this FFmpeg build was made without cuda (it has: videotoolbox)): decoded on the CPU`. The preset in use is now the one for the machine: VideoToolbox on a Mac whatever its GPU, NVIDIA's decoder where an NVIDIA card is on the bus with NVIDIA's driver and FFmpeg has the decoder, Direct3D 11 on other Windows machines, otherwise the preset that decodes on the CPU. Quick Sync and VA-API are not chosen: they need packages or a build of their own, and an Intel GPU before the 11th generation does not do Quick Sync here. The line that says the file was made names the `opts` it has. A `cameras.ini` that exists is not touched, and one copied by hand from the template keeps its line: the macOS lines of the install guide and of the [macOS 10.15](docs/macos-catalina.md) page now run `nova find`.
+- Tests: the preset for a Mac with and without an NVIDIA card, Linux with NVIDIA's driver, with nouveau, with an Intel GPU, with an FFmpeg without NVIDIA's decoder, Windows with NVIDIA and with AMD; a template without a preset for the machine; the line that says the file was made. The whole suite passed on raptor and on the iMac of 2012 (749 there).
+
 ## 2026-12-07 — A day of `-e copy` on a Raspberry Pi 5; a camera's clock restart on the wire, and a picture that stood still for it
 
 Five cameras were recorded with `-e copy` on a Raspberry Pi 5 for a day (812c999, headless, 30-minute segments on the SD card), and for the last 18 minutes every packet of the four cameras whose clock starts again every 3 h 18 min 50 s was captured on the Pi and, over a second connection each, on another machine.

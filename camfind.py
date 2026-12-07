@@ -766,9 +766,85 @@ def sections(path):
         return []
 
 
-def starting_text(example):
+def preset_accel():
+    """The --accel of the [defaults] preset a new cameras.ini starts with: this machine's.  None: the
+    preset without one (decoding on the CPU).  VideoToolbox on a Mac, whatever its GPU (an iMac of 2012
+    with an NVIDIA card got the template's NVIDIA preset, which FFmpeg on a Mac cannot use); NVIDIA's
+    decoder where an NVIDIA card is on the bus with NVIDIA's driver and FFmpeg has it; Direct3D 11 on
+    other Windows machines.  Quick Sync and VA-API are left to the user: they need packages or a build of
+    their own (docs/install.md), and an Intel GPU before the 11th generation does not do Quick Sync here."""
+    import util
+    if util.MAC:
+        return "videotoolbox"
+    try:
+        from av.codec.hwaccel import hwdevices_available
+        devices = {str(d) for d in hwdevices_available()}
+    except Exception:
+        devices = set()
+    try:
+        gpus = util.pci_gpus() if util.LINUX and not util.WSL else util.windows_gpus()
+    except Exception:
+        gpus = []
+    if "cuda" in devices and any(g[0] == "NVIDIA" for g in gpus) and util.accel_obstacle("cuda", gpus) is None:
+        return "cuda"
+    if (util.WINDOWS or util.MSYS) and "d3d11va" in devices:
+        return "d3d11va"
+    return None
+
+
+_OPTS = re.compile(r"(?m)^(;\s*)?opts\s*=(.*)$")
+
+
+def fit_preset(text, accel):
+    """The template's [defaults] with the preset for `accel` (None: the one without --accel) as its one
+    `opts =` line that is not commented out: the first preset that names it.  The text as it is when it
+    already has that preset, or has none for it."""
+    head = re.search(r"(?m)^\[defaults\][^\n]*\n", text)
+    if not head:
+        return text
+    end = re.search(r"(?m)^\[", text[head.end():])
+    lo, hi = head.end(), head.end() + (end.start() if end else len(text) - head.end())
+    part = text[lo:hi]
+
+    def fits(opts):
+        m = re.search(r"--accel\s+(\S+)", opts)
+        return (m is not None and m.group(1).lower() == accel) if accel else m is None
+    lines = list(_OPTS.finditer(part))
+    active = [m for m in lines if not m.group(1)]
+    if any(fits(m.group(2)) for m in active):
+        return text
+    take = next((m for m in lines if m.group(1) and fits(m.group(2))), None)
+    if take is None:
+        return text
+    out, at = [], 0
+    for m in lines:
+        if m in active:
+            out += [part[at:m.start()], "; " + m.group(0)]
+        elif m is take:
+            out += [part[at:m.start()], m.group(0)[len(m.group(1)):]]
+        else:
+            continue
+        at = m.end()
+    out.append(part[at:])
+    return text[:lo] + "".join(out) + text[hi:]
+
+
+def active_opts(path):
+    """The `opts =` of a cameras.ini's [defaults] (the line that is not commented out); None without one."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+    except OSError:
+        return None
+    head = re.search(r"(?m)^\[defaults\][^\n]*\n", text)
+    m = head and re.search(r"(?m)^opts\s*=(.*)$|^\[", text[head.end():])
+    return m.group(1).strip() if m and m.group(1) is not None else None
+
+
+def starting_text(example, accel=...):
     """What a new cameras.ini begins with: the template up to its first camera, so that [defaults] with
-    its presets and [env] are there."""
+    its presets and [env] are there, with the preset for this machine in use (`accel`: another one's
+    --accel, None for none)."""
     try:
         with open(example, encoding="utf-8-sig") as f:
             text = f.read()
@@ -778,7 +854,7 @@ def starting_text(example):
         if m.group(1).lower() not in RESERVED:
             text = text[:m.start()]
             break
-    return text.rstrip() + "\n"
+    return fit_preset(text, preset_accel() if accel is ... else accel).rstrip() + "\n"
 
 
 def add_camera(path, cid, name, url, example=None):
@@ -924,8 +1000,11 @@ def main(config, words, cameras, example, out=print, ask=input, ask_hidden=getpa
                 continue
             taken.append(cid)
             added.append(cid)
+            opts = made and active_opts(config)
             out(f"  added [{cid}] to {name_of}"
-                + (f" (made from {os.path.basename(example)}: look at the presets under [defaults])" if made else ""))
+                + (f" (made from {os.path.basename(example)}"
+                   + (f"; for this machine its [defaults] has opts = {opts}" if opts else "")
+                   + ": the other presets are there as comments)" if made else ""))
     except (KeyboardInterrupt, EOFError):
         out("")
     if added:
