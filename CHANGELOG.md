@@ -1,6 +1,15 @@
 # Changelog
 
 
+## 2026-12-08 — NVIDIA driver 620 on Linux
+
+The main machine (Ubuntu 26.04, two RTX 4090) moved from NVIDIA driver 615.71.09 to 620.73.04, on kernel 7.0.0-48. Nothing in Nova had to change. Run there that evening with real cameras:
+
+- `nova doctor` (seven checks) and the tests.
+- Four windows with `--opengl --accel cuda`, two on each card, one of them recording through `hevc_nvenc`, for seven minutes: `h264_cuvid` in every window, no line above INFO, the camera that sends 20 pictures a second drawn 19.8 times a second, memory flat and video memory the same in every sample, the recording complete (4208 frames at 10 a second, none missing), all four gone 0.9 s after the stop.
+- Two recorders without a window for twenty minutes, one on each card (`h264_nvenc`, `hevc_nvenc`): every segment decodes without an error, 8 and 1 frames short of 12000, memory flat.
+- `h264_nvenc` on one card, `hevc_nvenc` on the other and `av1_nvenc` on both, with the `av` wheel and with the [custom FFmpeg](docs/custom-ffmpeg.md) built in November for driver 615: the eight files decode without an error. The NVENC headers of that recipe (`n13.1.15.0`) are still the newest release, so its table needed the driver's number only; the [install guide](docs/install.md)'s table of what has run has it too.
+
 ## 2026-12-08 — An AV1 stream where no GPU decodes it: Windows, and a custom FFmpeg; the launcher on a Windows that is not in English
 
 The AV1 test stream of 2026-12-07 (1080p, 25 fps, 4 Mbit/s, over RTSP) went to two machines whose GPU has no AV1 decoder: a Windows 11 laptop (Core i7-8565U, UHD 620, the `av` wheel) and a mini PC with a Celeron J4125 (UHD 600, VA-API, the [custom FFmpeg](docs/custom-ffmpeg.md) of the recipe).

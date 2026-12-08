@@ -39,7 +39,7 @@ Every combination below was run with real cameras, most of them recording severa
 
 | system | GPU | install | decoding (`--accel`) | recording |
 |---|---|---|---|---|
-| Ubuntu 26.04 | NVIDIA RTX 4090 (drivers 595 and 615), RTX 4060 (driver 615) | wheel | `cuda` | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` |
+| Ubuntu 26.04 | NVIDIA RTX 4090 (drivers 595, 615 and 620), RTX 4060 (driver 615) | wheel | `cuda` | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` |
 | Ubuntu 26.04 | Intel UHD 770 (13th generation) | wheel + two packages | `qsv` | `h264_qsv`, `hevc_qsv` |
 | Ubuntu 26.04 | Intel UHD 770 | [custom FFmpeg](custom-ffmpeg.md) | `vaapi` | `h264_vaapi`, `hevc_vaapi` |
 | Ubuntu 26.04 | AMD Radeon (Ryzen 9 9955HX, Mesa 26) | [custom FFmpeg](custom-ffmpeg.md) | `vaapi` | `h264_vaapi`, `hevc_vaapi` |

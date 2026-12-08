@@ -33,19 +33,19 @@ Output protocol options (SRT `latency`, `passphrase`, …) still go in the URL q
 
 ## Linux (Ubuntu 26.04): NVIDIA + SRT + VAAPI
 
-Checked on 2026-10-14 and twice on 2026-11-12 (Ubuntu 26.04.1, two RTX 4090 and the integrated Intel UHD 770; NVIDIA driver 595 with the 13.0 headers, then driver 615 with the 13.1 headers): FFmpeg 9.0.2 configures and builds in under a minute on 32 cores, `pip install --no-binary av` against it in another; the result has the cuvid/nvenc/vaapi codecs, `hwdevices_available() == ['vdpau', 'cuda', 'vaapi', 'drm']` and the SRT protocol.
+Checked on 2026-10-14 and twice on 2026-11-12 (Ubuntu 26.04.1, two RTX 4090 and the integrated Intel UHD 770; NVIDIA driver 595 with the 13.0 headers, then driver 615 with the 13.1 headers; the build of that day recorded again on driver 620 on 2026-12-08): FFmpeg 9.0.2 configures and builds in under a minute on 32 cores, `pip install --no-binary av` against it in another; the result has the cuvid/nvenc/vaapi codecs, `hwdevices_available() == ['vdpau', 'cuda', 'vaapi', 'drm']` and the SRT protocol.
 
 The NVENC headers have to fit the driver (`nvidia-smi` shows its version). Each release of `nv-codec-headers` is one version of NVIDIA's Video Codec SDK and names its minimum driver in its README:
 
 | NVIDIA driver (Linux) | `nv-codec-headers` release | run here |
 |---|---|---|
-| 610 or newer | `n13.1.15.0` | driver 615: `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` record |
+| 610 or newer | `n13.1.15.0` | drivers 615 and 620: `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` record |
 | 570 to 609 | `n13.0.19.1` | driver 595: `h264_nvenc` records |
 | 550 to 569 | `n12.2.72.0` | not run |
 | 530 to 549 | `n12.1.14.1` | not run |
 | 520 to 529 | `n12.0.16.2` | not run |
 
-A plain `git clone` takes the newest headers (the 13.1 line since June 2026), which is right for a current driver and wrong for an older one: the build succeeds either way and only the recording tells (below). FFmpeg 9.0.2 accepts every release in the table.
+A plain `git clone` takes the newest headers (the 13.1 line since June 2026, still the newest release in December), which is right for a current driver and wrong for an older one: the build succeeds either way and only the recording tells (below). FFmpeg 9.0.2 accepts every release in the table.
 
 ```bash
 sudo apt install -y git curl pkg-config build-essential nasm yasm libx264-dev libx265-dev \
