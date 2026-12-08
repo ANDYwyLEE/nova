@@ -11,8 +11,10 @@
 #
 #   cd nova && python3.12 -m venv venv && . venv/bin/activate && tools/catalina/macos-catalina.sh
 #
-# Needs Xcode's Command Line Tools (xcode-select --install) and Python 3.12 (python.org's installer, MacPorts' or
-# uv's).  About 15 minutes on a 4-core Mac of 2012; 1 GB in $NOVA_DEPS.  Running it again skips what is done.
+# Needs Xcode's Command Line Tools (xcode-select --install) and Python 3.12: MacPorts' python312, as
+# docs/macos-catalina.md says, or uv's.  With MacPorts' Python, PyAudio links MacPorts' PortAudio where that port is
+# installed (its Python links with /opt/local/lib first); the PortAudio built here is for a Python from elsewhere.
+# About 15 minutes on a 4-core Mac of 2012; 1 GB in $NOVA_DEPS.  Running it again skips what is done.
 set -euo pipefail
 NOVA=$(cd "$(dirname "$0")/../.." && pwd)
 D=${NOVA_DEPS:-$HOME/nova-deps}

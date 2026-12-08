@@ -1,8 +1,9 @@
 # Nova on macOS 10.15 Catalina
 
 For an Intel Mac whose last macOS is 10.15 Catalina (Macs of 2012 and 2013: MacBook Pro, MacBook Air, iMac, Mac mini).
-The [install guide](install.md#macos) starts at macOS 11; on 10.15 its lines cannot work, and this page is outside
-it: **one script builds what is missing from source, in your home folder, without `sudo`**. It was run on two Macs
+The [install guide's](install.md#macos) `pip` lines start at macOS 11 and cannot work on 10.15, so this page is
+outside the guide: **its lines up to the venv are the guide's (Xcode's tools, MacPorts, Python 3.12), and in place of
+`pip install` one script builds what is missing from source, into your home folder**. It was run on two Macs
 (below). If it stops with an error, the error is in the build of someone else's library on a macOS nobody
 supports any more: a bug report with the script's last lines and `./nova doctor` is welcome, a fix is not promised.
 
@@ -30,12 +31,14 @@ supports any more: a bug report with the script's last lines and `./nova doctor`
 Running it again skips what is already built.
 
 ```bash
-xcode-select --install                                   # Xcode's command line tools (the compiler), downloaded from Apple
-xcode-select -p                                          # when that is done: /Library/Developer/CommandLineTools
-curl -LsSf https://astral.sh/uv/install.sh | sh          # uv: Python 3.12 without sudo (python.org's or MacPorts' 3.12: not tried)
-~/.local/bin/uv python install 3.12
+xcode-select --install                                   # 1. Xcode's command line tools (the compiler, git), from Apple
+xcode-select -p                                          #    when that is done: /Library/Developer/CommandLineTools
+# 2. MacPorts: its .pkg for macOS 10.15 Catalina from https://www.macports.org/install.php, opened
+export PATH=/opt/local/bin:/opt/local/sbin:$PATH         # MacPorts' folder: `port` and `python3.12` are there
+sudo port selfupdate && port version                     # MacPorts' list of ports brought up to date; it says its version
+sudo port install portaudio python312                    # the install guide's line (ready-made, under a minute)
 git clone https://github.com/ANDYwyLEE/nova.git && cd nova
-~/.local/bin/python3.12 -m venv venv && . venv/bin/activate
+python3.12 -m venv venv && . venv/bin/activate
 tools/catalina/macos-catalina.sh                         # 10 to 14 minutes on the Macs below, 650 MB in ~/nova-deps
 python nova.py --opengl --accel videotoolbox -i rtsp://...
 ./nova find                                              # writes cameras.ini, with the macOS preset in use
@@ -48,10 +51,13 @@ distribution found for PySide6_Essentials==6.12.0`: it names `requirements.txt`,
 `xcode-select --install` has macOS's installer of the tools (Install Command Line Developer Tools) download Command
 Line Tools for Xcode 12.4 (440 MB) from Apple's Software Update and install them (on the iMac below: under three
 minutes). Where they are already there it says `command line tools are already installed`, and the next line goes on.
-**No MacPorts on this page.** The [install guide](install.md#macos) takes two things from MacPorts, Python 3.12 and
-PortAudio; here Python comes from uv and the script builds PortAudio (with FFmpeg and the rest) into `~/nova-deps`, so
-nothing is taken from `/opt/local`. Run on the iMac below with MacPorts removed and no `/opt/local` at all. A MacPorts
-that is there for something else does no harm.
+**MacPorts as on every other Mac.** Its `.pkg` for 10.15, the `PATH` line and the two `port` lines are the
+[install guide's](install.md#macos) (more on them there), and MacPorts has Python 3.12 for 10.15 ready-made: on the
+iMac below `port install portaudio python312` fetched 11 archives and built nothing, 23 seconds. PyAudio is then
+linked to MacPorts' PortAudio, as in the install guide (MacPorts' Python links what it builds with `/opt/local/lib`
+first); the script still builds its own PortAudio, which a Python from elsewhere takes. Python 3.12 from uv does as
+well and needs no `sudo` (run on the same iMac on 2026-12-07): `curl -LsSf https://astral.sh/uv/install.sh | sh` and
+`~/.local/bin/uv python install 3.12` in place of the MacPorts lines, and the venv made with `~/.local/bin/python3.12`.
 
 After a `git pull` that changes `requirements.txt` (a new pin of any package), run the script again: it installs the
 pins as they are now and skips what it has built.
@@ -63,19 +69,23 @@ and NVIDIA GeForce GT 650M, 8 GB, macOS 10.15.8; 2026-12-06: the script from a f
 (9 min 46 s, FFmpeg's build 6 of them), `nova doctor` (clean), the tests, cameras in windows, recording.
 
 iMac (21.5-inch, Late 2012): Core i5 at 2.7 GHz (four cores), NVIDIA GeForce GT 640M, 16 GB, macOS 10.15.8;
-2026-12-07, the lines above typed as they stand: the script took 13 min 48 s (FFmpeg's build 8 of them) and ended
-with `Nova can start: Qt 6.4.3 / FFmpeg 9.0.2`; `nova find` listed the cameras of the network, one was added by it
+2026-12-07, the lines of that day (Python from uv) typed as they stood: the script took 13 min 48 s (FFmpeg's build
+8 of them) and ended with `Nova can start: Qt 6.4.3 / FFmpeg 9.0.2`; `nova find` listed the cameras of the network, one was added by it
 and `nova start` showed it in a window. The same evening again from nothing, with MacPorts, uv, Nova, `~/nova-deps`
-and pip's cache removed and the Xcode tools kept: the lines as they stand in a new login shell, with macOS's own
+and pip's cache removed and the Xcode tools kept: those lines in a new login shell, with macOS's own
 `curl` (7.64.1) and uv 0.13.13; the script took 13 min 9 s, `nova doctor` was clean, the tests passed (739, 48
-skipped, in 2.5 minutes) and a camera played in a window.
+skipped, in 2.5 minutes) and a camera played in a window. On 2026-12-08 the lines as they stand now, with MacPorts'
+Python, again from nothing (`~/nova`, `~/nova-deps`, uv and its Python, MacPorts' `python312` and `portaudio` removed;
+MacPorts 2.12.7 kept), in a new login shell: Python 3.12.16 from MacPorts, the script 13 min 15 s, `nova doctor`
+clean, the tests passed (749, 48 skipped; PyAudio linked to MacPorts' PortAudio), and six cameras played in windows
+with `--accel videotoolbox` in use.
 
-macOS's firewall, where it is on, may ask once whether `python3.12` may accept incoming connections: either answer
-does, see the [install guide](install.md#macos).
+macOS's firewall, where it is on, may ask once whether Python may accept incoming connections: either answer does,
+see the [install guide](install.md#macos).
 
-Two things the lines print there that need nothing done: uv says `~/.local/bin` is not on your `PATH` (the lines name
-that folder in full), and NASM's `configure` warns twice that it cannot build its man pages (`No asciidoc package
-found`, `No xmlto package found`).
+One thing the script prints that needs nothing done: NASM's `configure` warns twice that it cannot build its man
+pages (`No asciidoc package found`, `No xmlto package found`). With uv's Python, uv also says `~/.local/bin` is not on
+your `PATH` (its lines name that folder in full).
 
 What a camera costs there, in percent of one core:
 
