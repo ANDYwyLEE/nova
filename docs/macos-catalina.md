@@ -28,7 +28,9 @@ supports any more: a bug report with the script's last lines and `./nova doctor`
    patch's head lists the commits). Qt 6.4.3's headers come from Qt's archive through aqtinstall. The two libraries
    take the place of the wheel's; everything else of the wheel stays as it is.
 
-Running it again skips what is already built.
+Running it again skips what is already built. This FFmpeg decodes what cameras send, H.264 and HEVC; it has no
+software AV1 decoder (the wheel's libdav1d is not built), and no Mac that ends at 10.15 decodes AV1 in hardware: an
+AV1 camera has no picture here, and the log says so (`no picture from this camera here: it sends AV1 …`).
 
 ```bash
 xcode-select --install                                   # 1. Xcode's command line tools (the compiler, git), from Apple
