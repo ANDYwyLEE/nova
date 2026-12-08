@@ -336,6 +336,35 @@ def test_a_device_without_a_decoder_for_the_stream_leaves_the_first_packet_to_so
     assert dec.is_hw and w._hw_fail is None
 
 
+def test_an_av1_camera_in_a_build_without_a_cpu_decoder_for_it_says_so(qapp, caplog):
+    """A custom FFmpeg without libdav1d has FFmpeg's own av1 decoder alone, which decodes through a device only.
+    On a GPU without AV1 (a Celeron's, through VA-API) the log said "Falling back to software (av1)" and then
+    "no decodable frames after 3 keyframes (last error: Function not implemented); reconnecting", a new
+    connection every six seconds for ever; without --accel only the second."""
+    def none_here(pkt):
+        raise av.error.NotImplementedError(38, "Function not implemented")
+
+    caplog.set_level(logging.WARNING)
+    w = _worker()                                        # no --accel: the stream's own decoder is all there is
+    dec, _ = _decode(w, FakeCtx("av1", out=none_here), [])
+    dec.open()
+    with pytest.raises(videoworker._NoDecoder, match="decodes through a GPU only .* no --accel is given"):
+        dec.decode(_pkt(0, key=True))
+    w = _worker(accel="vaapi")                           # a device that has no AV1 decoder either
+    hw, sw = FakeCtx("av1", out=none_here), FakeCtx("av1", out=none_here)
+    dec, _ = _decode(w, sw, [(hw, "av1 + vaapi hwaccel", None)])
+    dec.open()
+    with pytest.raises(videoworker._NoDecoder, match="--accel=vaapi does not decode it here"):
+        dec.decode(_pkt(0, key=True))
+    assert len(hw.fed) == 1 and len(sw.fed) == 1         # one packet each: nothing is waited for
+    assert _said(caplog, "This FFmpeg build has no AV1 decoder for the CPU; hardware is tried again in")
+    assert not _said(caplog, "Falling back to software (av1)")
+    # every other decoder that answers so on the CPU is given its three key pictures, as before
+    dec, _ = _decode(_worker(), FakeCtx("h264", out=none_here), [])
+    dec.open()
+    assert dec.decode(_pkt(0, key=True)) == []
+
+
 def test_hw_decode_errors_switch_to_software(qapp):
     w = _worker(accel="cuda")
     hw, sw = FakeCtx("h264_cuvid", fail=True), FakeCtx()
@@ -816,7 +845,12 @@ def test_ffmpeg_s_av1_decoder_has_the_pixel_format_when_it_is_opened(qapp, monke
         ctx.name = codec.name
         return ctx
     monkeypatch.setattr(videoworker, "HWAccel", lambda **kw: object())
-    monkeypatch.setattr(videoworker.av.CodecContext, "create", staticmethod(create))
+    # PyAV's own class takes no new attribute where PyAV was built from source (a custom FFmpeg: "cannot set
+    # 'create' attribute of immutable type"): the module the worker sees is stood in for, not the class
+    class Av:
+        CodecContext = SimpleNamespace(create=create)
+        def __getattr__(self, name): return getattr(av, name)
+    monkeypatch.setattr(videoworker, "av", Av())
     monkeypatch.setattr(videoworker, "_dec_opts_for", lambda ctx, opts: {})
     monkeypatch.setattr(videoworker, "_report_unused_dec", lambda ctx, opts: None)
     w = _worker(accel="videotoolbox")

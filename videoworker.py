@@ -60,6 +60,10 @@ HWACCEL_WHERE_LISTED = {"drm"}
 # picture (VideoToolbox: "Invalid argument" for every second packet) until its context had the format the
 # demuxer knows (Apple M6; Intel UHD 770).  The other decoders are opened as they always were.
 PIX_FMT_FIRST = ("av1",)
+# FFmpeg's own decoders that decode through a device and not otherwise: on the CPU they answer every packet
+# "Function not implemented".  In a build without libdav1d (the custom FFmpeg recipe's) that is the only AV1
+# decoder there is, and an AV1 camera has a picture only through a GPU that decodes AV1.
+DEVICE_ONLY = ("av1",)
 LISTED_CODECS = ("hevc", "h264", "vp9", "av1", "vp8", "mpeg2video")
 # Decoders that look for the stream's parameter sets (SPS/PPS, VPS) inside the packets only. A camera may
 # send them in the RTSP session description alone, where FFmpeg keeps them as extradata: h264_qsv then
@@ -359,6 +363,11 @@ def _has_param_sets(data, hevc):
 
 class _Reconnect(Exception):
     """Ends the current connection; the text says why."""
+
+
+class _NoDecoder(_Reconnect):
+    """Nothing in this FFmpeg build decodes what the camera sends.  A new connection changes nothing about
+    that: the next one waits as it does for a camera that cannot be reached."""
 
 
 class _NoAnswer(Exception):
@@ -766,6 +775,13 @@ class _VideoDecode:
             why = "; ".join(recent_av_errors(self.t_rejected - 1.0)) or _short_err(e)
             self.fallback_sw(f"{self.name}: the device does not decode this stream ({why})", key)
             return self.decode(packet) if key else []
+        if not self.is_hw and self.name in DEVICE_ONLY and isinstance(e, _NOT_IMPLEMENTED):
+            # the stream's only decoder in this build is one for a device (DEVICE_ONLY), and here it has none:
+            # three key pictures of waiting, a new connection, and the same again showed nothing else
+            what = get_friendly_codec_name(self.name)
+            gpu = f"--accel={self.w.accel} does not decode it here" if self.w.accel else "no --accel is given"
+            raise _NoDecoder(f"no picture from this camera here: it sends {what}, which this FFmpeg build "
+                             f"decodes through a GPU only (libdav1d is not in it), and {gpu}")
         if self.errors < MAX_DECODE_ERRORS:
             return []
         # FFmpeg said why at the first of them, not at the last ("Unsupported sw format: yuvj420p")
@@ -1323,12 +1339,16 @@ class VideoWorker(QThread):
         # up to a fifth later than said: cameras that lost the GPU together must not all come back for it
         # in the same second (an old card under nouveau fails to make a decoder often enough as it is)
         self._hw_retry_at = float("inf") if never else time.monotonic() + self._hw_backoff * random.uniform(1.0, 1.2)
+        # "software (av1)" would name FFmpeg's decoder for a device (DEVICE_ONLY): there is no software then
+        none = (f"This FFmpeg build has no {get_friendly_codec_name(codec_name)} decoder for the CPU"
+                if codec_name in DEVICE_ONLY else "")
         if never:
             msg = (f"[VideoWorker] ❌ --accel={self.accel} cannot work here: {_mask(reason)}. "
-                   f"Decoding in software ({codec_name}).")
+                   f"{none or f'Decoding in software ({codec_name})'}.")
         else:
             msg = (f"[VideoWorker] ❌ No working HW decoder for --accel={self.accel} ({_mask(reason)}). "
-                   f"Falling back to software ({codec_name}); hardware is tried again in {_delay(self._hw_backoff)}.")
+                   f"{none or f'Falling back to software ({codec_name})'}; hardware is tried again in "
+                   f"{_delay(self._hw_backoff)}.")
         if reason != self._hw_fail:
             logging.warning(msg)
         else:
@@ -1626,6 +1646,7 @@ class VideoWorker(QThread):
         handed = {"recorder": False, "streamer": False}     # -e copy: packets go there, from a key picture on
         early = _Early()            # -e copy: the video packets from the first key picture on, until the second
         load = _Load(fps_cap, cpu_idle, self._late)
+        wait_ms = 0                 # before the next connection, where a new one changes nothing (_NoDecoder)
         try:
             for packet in _in_time(container.demux(*streams), self._read_limit_s):
                 if not self.run_flag: break
@@ -1806,6 +1827,10 @@ class VideoWorker(QThread):
                     raise _Reconnect(f"no audio for {now - t_apkt:.0f} s{after} while video keeps flowing")
             if self.run_flag:                # the demuxer hit the end of the stream (EOF)
                 logging.info(f"[VideoWorker] stream ended after {time.monotonic() - t_start:.0f} s; reconnecting [{u_disp}]")
+        except _NoDecoder as r:
+            wait_ms = 10000
+            self.stat_sig.emit(f"No decoder:\n{r}")
+            self._log_fail(str(r), f"[VideoWorker] ❌ {r}; retrying every 10 s [{u_disp}]", logging.ERROR)
         except _Reconnect as r:
             self.stat_sig.emit(f"Reconnecting:\n{r}")
             self._log_fail(re.sub(r"\d+", "#", str(r)), f"[VideoWorker] {r}; reconnecting. [{u_disp}]")
@@ -1815,6 +1840,8 @@ class VideoWorker(QThread):
             if more:
                 logging.warning(f"[VideoWorker] {more}")
             self._busy_machine(load)
+        if wait_ms and self.run_flag:
+            self.clock.sleep(wait_ms)
 
     # ------------------------------------------------------------------ recorder / streamer hand-off
     def _dispatch_av(self, typ, frame):
