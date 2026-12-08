@@ -603,8 +603,11 @@ def alive(pid):
     """pid runs and is a Nova camera. The pid file outlives reboots and crashes, and a recycled pid of
     another program must neither be stopped nor make `start` skip the camera."""
     if WINDOWS:
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
-        return str(pid) in out
+        # read as bytes: with no such process tasklist prints a sentence in Windows' language and the console's
+        # code page, and Python in UTF-8 mode (PYTHONUTF8=1; the default from 3.15 on) cannot read it as text:
+        # the output came back as None, and stop and start ended in a traceback
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True).stdout
+        return str(pid).encode() in (out or b"")
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

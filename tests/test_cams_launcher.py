@@ -196,6 +196,27 @@ def test_a_kernel_thread_with_a_camera_s_old_pid_is_not_a_camera(monkeypatch):
     assert cams.cmdline(4244) is None and not cams.alive(4244)                 # no such process
 
 
+def test_windows_asks_tasklist_in_bytes(monkeypatch):
+    """On a Windows in another language than English, with Python in UTF-8 mode (PYTHONUTF8=1, the default from
+    3.15 on), `nova stop` ended in a traceback the moment the camera was gone, and so did every start and stop of
+    that camera after it: tasklist answers "no such task" in the console's code page, subprocess could not read that
+    as text and handed None back."""
+    # tasklist /FI "PID eq 99999" /NH on a Korean Windows 11, as it came
+    none = bytes.fromhex("c1a4bab83a20bdc7c7e020c1dfc0ce20c0dbbef720c1df20c1f6c1a4b5c820c1b6b0c7bfa120c0cfc4a1c7cfb4c220"
+                         "c0dbbef7c0cc20bef8bdc0b4cfb4d92e0d0a")
+    said = {4242: none,
+            4243: b"python.exe                    4243 Console                    1     41,212 K\r\n", 4244: None}
+
+    def fake_run(cmd, **kw):
+        assert cmd[0] == "tasklist" and not kw.get("text") and "encoding" not in kw      # nothing to decode
+        return subprocess.CompletedProcess(cmd, 0, stdout=said[int(cmd[2].split()[-1])], stderr=b"")
+    monkeypatch.setattr(cams, "WINDOWS", True)
+    monkeypatch.setattr(cams.subprocess, "run", fake_run)
+    with pytest.raises(UnicodeDecodeError):
+        said[4242].decode("utf-8")                       # what UTF-8 mode met
+    assert not cams.alive(4242) and cams.alive(4243) and not cams.alive(4244)
+
+
 def test_unreadable_pid_file_stops_instead_of_starting_everything_again(home):
     (home / ".nova-pids.json").write_text("{not json")
     with pytest.raises(SystemExit) as e:
