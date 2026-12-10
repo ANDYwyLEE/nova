@@ -583,16 +583,18 @@ def test_packets_are_handed_on_from_a_key_picture(app, tmp_path):
     c.close()
 
 
-def connection(w, pkts, cam, rec_on_at=None, early=None):
+def connection(w, pkts, cam, rec_on_at=None, early=None, at_once=1):
     """The worker's loop over a connection's video packets, as far as -e copy goes: `_Early` takes every
-    packet, `_hand_on` hands them on; the recording is switched on before packet `rec_on_at`."""
+    packet, `_hand_on` hands them on; the recording is switched on before packet `rec_on_at`.  The first
+    `at_once` packets come out at once (what FFmpeg read while it opened the stream), the others as a
+    camera sends them, 0.2 s apart: a key picture every 2 s."""
     from videoworker import _Early
     early = _Early() if early is None else early
     handed = {"recorder": False, "streamer": False}
     for i, p in enumerate(pkts):
         if i == rec_on_at:
             w.set_rec_on(True)
-        early.take(p)
+        early.take(p, max(0, i - at_once + 1) * 0.2)
         w._hand_on(p, cam, handed, early)
     return [w.rec_q.get_nowait()[1] for _ in range(w.rec_q.qsize())]
 
@@ -616,6 +618,34 @@ def test_a_copy_switched_on_before_the_second_key_picture_begins_with_the_first(
     w.set_rec_on(False)
     got = connection(w, pkts[4:25], CamStream(vs), rec_on_at=2)
     assert got[0].data == bytes(pkts[GOP]) and len(got) == 15
+    c.close()
+
+
+def test_a_key_picture_that_comes_out_with_the_first_does_not_end_its_interval(app, tmp_path):
+    """What FFmpeg read while it opened the stream comes out at once: 28 packets with two key pictures in
+    them on four cameras here.  A Raspberry Pi 4's decoder takes a packet in half a millisecond and gave
+    its first picture 0.12 s on; that picture switched the recording on, and a file made with
+    `--accel v4l2m2m -e copy` began with the third key picture, 4 s into the stream (74 to 78 pictures in
+    the time that gave 110 to 118 with the CPU's decoder, which was slow enough)."""
+    c, vs, pkts = raw_packets(camera_file(tmp_path))
+    w = a_worker(tmp_path)
+    w.codec_name = "h264"
+    w.set_rec_copy(True)
+    got = connection(w, pkts[:25], CamStream(vs), rec_on_at=GOP + 4, at_once=GOP + 4)
+    assert [p.data for p in got] == [bytes(p) for p in pkts[:25]] and got[0].key
+    assert [p.n for p in got] == list(range(1, 26))
+    # the key picture the camera sends next ends the interval as before: who comes after it waits for one
+    w.set_rec_on(False)
+    got = connection(w, pkts[:35], CamStream(vs), rec_on_at=2 * GOP + 3, at_once=GOP + 4)
+    assert got[0].data == bytes(pkts[3 * GOP]) and len(got) == 5
+    # and it stays within its bounds whatever comes out at once
+    w.set_rec_on(False)
+    import videoworker
+    early = videoworker._Early()
+    for p in pkts[:60]:
+        for _ in range(2):
+            early.take(p, 0.0)
+    assert early.over and not early                         # more than EARLY_MAX_PACKETS: nothing is kept
     c.close()
 
 

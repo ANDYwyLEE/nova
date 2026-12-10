@@ -134,6 +134,8 @@ FIRST_PICTURE_S = 60.0      # no picture at all this long after connecting: reco
 GOP_UNKNOWN_S = 20.0        # keyframe interval assumed until two keyframes have been seen
 EARLY_MAX_PACKETS = 96      # the packets of a connection's first key picture interval kept for -e copy at most (_Early;
 EARLY_MAX_BYTES = 32 << 20  # ... handed on at once, they fit the queue of 120 of a recorder that was just switched on)
+EARLY_AT_ONCE_S = 1.0       # a key picture this soon after the connection's first came out of what FFmpeg had read
+                            # while it opened the stream, with the first: it does not end that interval
 FPS_MAX = 120               # a larger "frame rate" is a clock rate (90000), not frames
 LOAD_JUDGE_S = 2.0          # the software decoder's thread is judged over stretches of this long ...
 LOAD_BUSY = 0.9             # ... and does not keep up when its pictures take this share of the time
@@ -506,22 +508,31 @@ class _Load:
 
 
 class _Early(list):
-    """The video packets of a connection from its first key picture on, for as long as its second has not
+    """The video packets of a connection from its first key picture on, for as long as its next has not
     come (and while they are not more than EARLY_MAX_PACKETS and EARLY_MAX_BYTES): a copy switched on in that
     time begins with them (VideoWorker._hand_on).  Empty before the first key picture and for good from the
-    second on."""
+    next one on.
+
+    The next one is the next that the camera sends while the connection is read.  What FFmpeg read while it
+    opened the stream comes out at once, and with the cameras here that is 28 packets with two key pictures
+    in them: a decoder that takes a packet in half a millisecond (a Raspberry Pi 4's, which answers later)
+    was past the second before the first picture had switched the recording on, and the file began with the
+    third, four seconds on.  A key picture within EARLY_AT_ONCE_S of the first is kept like any packet."""
 
     def __init__(self):
         super().__init__()
-        self.size, self.over = 0, False
+        self.size, self.over, self.since = 0, False, 0.0
 
-    def take(self, packet):
+    def take(self, packet, now=None):
         if self.over:
             return
-        if packet.is_keyframe and self:
-            self.over = True            # the second key picture: a copy begins with it as with any later one
+        now = time.monotonic() if now is None else now
+        if packet.is_keyframe and self and now - self.since >= EARLY_AT_ONCE_S:
+            self.over = True            # the next key picture: a copy begins with it as with any later one
             self.clear()
         elif packet.is_keyframe or self:
+            if not self:
+                self.since = now
             self.append(packet)
             self.size += packet.size
             if len(self) > EARLY_MAX_PACKETS or self.size > EARLY_MAX_BYTES:
@@ -1644,7 +1655,7 @@ class VideoWorker(QThread):
         t_back = back_s = None      # when the video timestamps went back (TS_BACK_S), and by how much
         v_pkts, v_wait = 0, 0.0     # since the last picture: video packets, and the longest wait for one
         handed = {"recorder": False, "streamer": False}     # -e copy: packets go there, from a key picture on
-        early = _Early()            # -e copy: the video packets from the first key picture on, until the second
+        early = _Early()            # -e copy: the video packets from the first key picture on, until the next
         load = _Load(fps_cap, cpu_idle, self._late)
         wait_ms = 0                 # before the next connection, where a new one changes nothing (_NoDecoder)
         try:
@@ -1673,7 +1684,7 @@ class VideoWorker(QThread):
                         if t_key is not None:
                             self._gops.append(now - t_key)
                         t_key = now
-                    early.take(packet)
+                    early.take(packet, now)
 
                     if self.copy_asked["recorder"] or self.copy_asked["streamer"]:
                         # before it is decoded: what the decoder makes of a packet is not the file's business
@@ -1869,10 +1880,11 @@ class VideoWorker(QThread):
         before one cannot be read), and none before the size of the picture is known (CamStream).
 
         `early`: the connection's packets from its first key picture on, this one the last of them, for as
-        long as its second key picture has not come (the caller keeps them; here they become CamPackets
-        once, as they are needed).  Who is switched on in that time begins with the first key picture, not
-        the second: -r and `nova record` switch the recording on when the first picture is there, by which
-        time the first key picture has gone by.  A recording switched on later begins with the next one."""
+        long as its next key picture has not come (_Early; the caller keeps them; here they become
+        CamPackets once, as they are needed).  Who is switched on in that time begins with the first key
+        picture, not a later one: -r and `nova record` switch the recording on when the first picture is
+        there, by which time the first key picture has gone by.  A recording switched on later begins with
+        the next one."""
         def item_of(i):
             if not isinstance(early[i], CamPacket):
                 early[i] = CamPacket.of(early[i], cam)
