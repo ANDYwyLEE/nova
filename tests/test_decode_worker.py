@@ -863,6 +863,44 @@ def test_ffmpeg_s_av1_decoder_has_the_pixel_format_when_it_is_opened(qapp, monke
     assert opened == [("av1", "yuv420p"), ("av1", "yuv420p"), ("h264", None)]
 
 
+def test_amd_s_runtime_is_held_before_an_amf_decoder_is_opened(monkeypatch):
+    """FFmpeg's AMF decoder unloads AMD's runtime library when it is closed, and a picture of it that is let
+    go afterwards calls into the library that is gone: `--accel amf -e copy` ended the process a second
+    after the first picture on every H.264 camera (a Ryzen 5900HX's Radeon, Windows 11, 2026-12-11).  A handle
+    of the process's own keeps the library loaded: taken once, before the first such decoder is opened,
+    for no other decoder, and a library that is not there is FFmpeg's to report."""
+    import ctypes
+    order = []
+    def load(name): order.append(name); return object()
+    monkeypatch.setattr(ctypes, "CDLL", load)
+    monkeypatch.setattr(ctypes, "WinDLL", load, raising=False)
+    monkeypatch.setattr(videoworker, "_amf_runtime", None)
+
+    class Ctx:
+        thread_type = None
+        def __init__(self, name): self.name, self.options = name, {}
+        def open(self): order.append(f"open {self.name}")
+    class Av:
+        Codec = staticmethod(lambda name, mode: SimpleNamespace(name=name))
+        CodecContext = SimpleNamespace(create=lambda codec: Ctx(codec.name))
+        def __getattr__(self, name): return getattr(av, name)
+    monkeypatch.setattr(videoworker, "av", Av())
+    monkeypatch.setattr(videoworker, "_dec_opts_for", lambda ctx, opts: {})
+    monkeypatch.setattr(videoworker, "_report_unused_dec", lambda ctx, opts: None)
+    w = _worker(accel="amf")
+    base = SimpleNamespace(width=1920, height=1080, extradata=None)
+    for name in ("h264_qsv", "h264_amf", "hevc_amf"):
+        assert w._open_named_decoder(name, base)[0] is not None
+    assert len(order) == 4 and order[0] == "open h264_qsv" and "amfrt" in order[1]
+    assert order[2:] == ["open h264_amf", "open hevc_amf"]
+
+    def missing(name): raise OSError("no such library")
+    monkeypatch.setattr(ctypes, "CDLL", missing)
+    monkeypatch.setattr(ctypes, "WinDLL", missing, raising=False)
+    monkeypatch.setattr(videoworker, "_amf_runtime", None)
+    assert w._open_named_decoder("h264_amf", base)[0] is not None and videoworker._amf_runtime is False
+
+
 def test_an_av1_stream_without_a_gpu_for_it_is_decoded_by_the_library(qapp, tmp_path, caplog):
     clip = _av1_clip(tmp_path / "av1.mkv")
     caplog.set_level(logging.INFO)

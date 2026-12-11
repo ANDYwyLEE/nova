@@ -336,6 +336,29 @@ def _copy_codec_params(ctx, base):
             pass
 
 
+_amf_runtime = None
+
+def _hold_amf_runtime():
+    """Keep AMD's AMF runtime loaded for as long as the process lives.  FFmpeg's AMF decoders (9.0, and
+    its main branch on 2026-12-11: libavcodec/amfdec.c, libavutil/hwcontext_amf.c) unload the library when
+    a decoder is closed, and a picture of that decoder which is let go afterwards calls into the library
+    that is gone: an access violation in avcodec, the process dies without a line.  `--accel amf -e copy`
+    did on every H.264 camera a second after its first picture (the decoder goes, its last picture is
+    still held), and so would a picture that a window or a recorder holds over a reconnect.  A handle of
+    our own keeps the library where it is; the pictures are then released as any other."""
+    global _amf_runtime
+    if _amf_runtime is None:
+        import ctypes, sys
+        try:
+            if sys.platform == "win32":
+                _amf_runtime = ctypes.WinDLL("amfrt64.dll" if sys.maxsize > 2 ** 32 else "amfrt32.dll")
+            else:
+                _amf_runtime = ctypes.CDLL("libamfrt64.so.1" if sys.maxsize > 2 ** 32 else "libamfrt32.so.1")
+        except OSError as e:
+            _amf_runtime = False        # FFmpeg will say what is missing when the decoder is opened
+            logging.debug(f"[VideoWorker] AMF runtime not held: {e}")
+
+
 def _v4l2_buffers(name, opts):
     """`opts` for decoder `name`, with V4L2_DECODER_BUFFERS for a V4L2 decoder where the user named none."""
     if not name.endswith("_v4l2m2m"):
@@ -1448,6 +1471,8 @@ class VideoWorker(QThread):
             opts = _dec_opts_for(ctx, self.dec_opts)
             ctx.options.update(_v4l2_buffers(name, opts))
             logging.debug(f"[VideoWorker] trying decoder {name} options={ctx.options}")
+            if name.endswith("_amf"):
+                _hold_amf_runtime()
             ctx.open()
             _report_unused_dec(ctx, opts)
             return ctx, None

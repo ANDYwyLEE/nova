@@ -1,6 +1,15 @@
 # Changelog
 
 
+## 2026-12-11 — `--accel amf -e copy` ended the process on Windows; the start of a copy on a Radeon
+
+The comparison of the day's other entry, on a mini PC with a Ryzen 9 5900HX and its Radeon (Windows 11, the `av` wheel 19.0.2): the code before the two changes to the start of a connection beside today's, four cameras, 14 s recorded without a window.
+
+- **`--accel amf -e copy` recorded nothing from an H.264 camera: the process was gone a second after its first picture**, without a line in the log and without a file (Windows' event log: `python.exe`, access violation in `avcodec-63`). It did so before the two changes as well, and had not been run. FFmpeg's AMF decoder unloads AMD's runtime library (`amfrt64.dll`) when it is closed, and a picture of that decoder which is let go afterwards calls into the library that is gone. A copy closes the decoder after the first picture, which it still holds. Outside Nova, with PyAV alone: three pictures decoded, the decoder let go, then the pictures: the process died 4 times in 4 (`h264_amf` and `hevc_amf`), and 0 in 4 with the library held by the process. Nova now holds it, from the first AMF decoder on: the three H.264 cameras wrote 131 to 291 pictures, the HEVC one 370. (Not run: a window or a recorder that keeps a picture over a reconnect; it lets the picture go after the decoder in the same way, and the same handle is there for it.) FFmpeg's main branch has the same lines today (`libavcodec/amfdec.c`: the picture's buffer holds the surface and nothing of the device; `libavutil/hwcontext_amf.c` frees the library with the device).
+- **A copy beside the Radeon's decoders, before and after** (`-e copy` with the machine's `--accel d3d11va`): the three cameras at 10 and 20 a second held 88, 96 and 231 pictures and now hold 134, 140 and 290; the one at 25 a second 320 and now 368. Their first picture came 0.20 to 0.37 s after the stream was known and comes after 0.20 to 0.27 s; with `--accel amf` 0.09 to 0.13 s before and 0.07 to 0.11 s now. Every file in order.
+- One test: the library is held once, before the first AMF decoder is opened, and for no other decoder.
+
+
 ## 2026-12-11 — The start of a copy and the first packet, measured with `--accel cuda` and `--accel videotoolbox`; `-e copy` on a Raspberry Pi 5's NVMe disk
 
 The two changes to the start of a connection (the first packet, 2026-12-05; a copy beside a fast decoder, 2026-12-10) had been measured on the CPU and on Raspberry Pis. The same comparison on an NVIDIA card (the Linux machine, RTX 4090, driver 620.73.04) and through VideoToolbox (an Intel iMac of 2019, macOS 15): the code before each change beside today's, six cameras, 14 s recorded without a window, the pictures counted in the file. Nothing in Nova changed.
