@@ -1,13 +1,14 @@
 # Changelog
 
 
-## 2026-12-11 — The start of a copy and the first packet, measured with `--accel cuda` and `--accel videotoolbox`
+## 2026-12-11 — The start of a copy and the first packet, measured with `--accel cuda` and `--accel videotoolbox`; `-e copy` on a Raspberry Pi 5's NVMe disk
 
 The two changes to the start of a connection (the first packet, 2026-12-05; a copy beside a fast decoder, 2026-12-10) had been measured on the CPU and on Raspberry Pis. The same comparison on an NVIDIA card (the Linux machine, RTX 4090, driver 620.73.04) and through VideoToolbox (an Intel iMac of 2019, macOS 15): the code before each change beside today's, six cameras, 14 s recorded without a window, the pictures counted in the file. Nothing in Nova changed.
 
 - **A copy beside these two decoders did not begin late.** With the code before the change of 2026-12-10, `--accel cuda -e copy` held 117 to 135 pictures of the four cameras at 10 a second and `-e copy` alone 119 to 134; `--accel videotoolbox -e copy` 117 to 129 and `-e copy` alone 112 to 129. Today's code: 119 to 134 with either on the Linux machine, 115 to 126 and 115 to 129 on the iMac. (The Raspberry Pi 4's decoder: 74 to 78 against 110 to 118.) Both decoders take longer for their first picture than the Pi's, 0.28 to 0.46 s after the stream is known with `h264_cuvid` and 0.14 to 0.17 s through VideoToolbox, but the packets FFmpeg read while it opened the stream (28 at once on these machines too, the second key picture the 21st of them) wait behind the decoder for that time: the recording was switched on before the second key picture was taken. The Pi's decoder takes every packet at once and answers later.
 - **The first packet of a connection**: of the four cameras at 10 a second, 99 to 114 pictures became 118 to 134 decoded on the Linux machine's CPU and 95 to 111 became 114 to 129 with `--accel cuda`; on the iMac 93 to 109 became 109 to 124 on the CPU and 90 to 105 became 112 to 125 with `--accel videotoolbox`. The camera at 20 a second (265 to 269 on the Linux machine, 254 to 257 on the iMac) and the HEVC camera (338 to 346, 324 to 328) hold what they held, as on the Pi 4. A decoder's first picture comes as long after the stream is known as before: that time is the decoder's own start.
 - Every file in order and no line above INFO in the 96 runs. The tests pass on the iMac with this code (770).
+- **`-e copy` on the Raspberry Pi 5 that runs from an NVMe disk since 2026-12-10**: five cameras recorded without a window for five minutes took 0.9 to 1.1 % of a core each (2.4 % the one at 20 a second) and 146 to 147 MB, what they took from the SD card on 2026-12-07; the files hold 3305 to 3325 pictures of the four cameras at 10 a second in 331 s and 6630 of the fifth, in order, with their sound. The table of [what a copy costs](docs/recording.md#recording-without-an-encoder) has the board now.
 
 ## 2026-12-10 — A copy that began four seconds late beside a fast decoder; the Raspberry Pi 5 on an NVMe disk, the Pi 4 again
 

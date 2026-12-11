@@ -94,6 +94,8 @@ nova record cam1 cam2 -e copy                      # recorders without a window:
   | Raspberry Pi 4 | six cameras (four at 10 fps, one at 20, the HEVC one) | 28 % together, a fourteenth of the board | the board's encoder has room for two |
   | Raspberry Pi 3 B+ | 10 fps H.264, with sound | 6.1 % | 47 % with the board's encoder |
   | Raspberry Pi 3 B+ | four cameras at 10 fps | 26 % together | |
+  | Raspberry Pi 5 | 10 fps H.264, with sound | 1.0 % (2.4 % at 20 fps) | |
+  | Raspberry Pi 5 | five cameras (four at 10 fps, one at 20) | 6.4 % together, 147 MB each | |
   | MacBook Pro, Apple M6 | 10 fps H.264, with sound | 1.1 % | 2.4 % with `h264_videotoolbox`, 41 % with `libx264` |
   | MacBook Pro, Apple M6 | 25 fps HEVC, no sound | 2.3 % | 6 % with `hevc_videotoolbox`, 144 % with `libx264` |
 
